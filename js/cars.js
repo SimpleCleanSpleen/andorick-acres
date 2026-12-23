@@ -54,6 +54,9 @@ export class Cars {
     }
     this.trimMat = toon({ vertexColors: true }); this.headMat = new THREE.MeshBasicMaterial({ color: '#cfc9b4', side: 2 }); this.tailMat = new THREE.MeshBasicMaterial({ color: '#7a1f1a', side: 2 }); this.paintMat = toon();
     this.activeHead = this.headMat.clone(); this.activeTail = this.tailMat.clone();
+    // Leave out any car that couldn't pull straight out either way.
+    const clear = (c, d) => { const t = TYPES[c.type], o = this.around(c.x, c.z, c); for (let k = .5; k <= 5; k += .5) { const f = d * (t.L / 2 - t.W / 2 + k); if (world.resolve(c.x + Math.sin(c.yaw) * f, c.z + Math.cos(c.yaw) * f, t.W / 2, o).hit) return false; } return true; };
+    for (const c of [...this.list]) if (!clear(c, 1) && !clear(c, -1)) this.list.splice(this.list.indexOf(c), 1);
     this.inst = this.models.map((m, i) => { const n = this.list.filter(c => c.type === i).length; return [[m.paint, this.paintMat], [m.parkedTrim, this.trimMat], [m.head, this.headMat], [m.tail, this.tailMat]].map(([g, mat], k) => { const o = new THREE.InstancedMesh(g, mat, n); o.castShadow = k < 2; o.receiveShadow = k < 2; o.frustumCulled = false; scene.add(o); return o; }); });
     this.paints = COLORS.map(c => new THREE.Color(c[1])); for (const c of this.list) { this.inst[c.type][0].setColorAt(0, this.paints[0]); this.place(c); }
     this.lamp = new THREE.SpotLight('#ffdf9e', 0, 60, .5, .7, 1.1); this.lamp.position.set(0, 1, 1.6); this.lamp.target.position.set(0, -.2, 14); scene.add(this.lamp, this.lamp.target); // stays in the scene so shaders never recompile
@@ -61,7 +64,7 @@ export class Cars {
   name(c) { return COLORS[c.color][0] + ' ' + TYPES[c.type].name.replace(/^(?!SUV)./, x => x.toLowerCase()); }
   pose(c, o) { // sit the car on the ground under its four wheels
     const t = TYPES[c.type], s = Math.sin(c.yaw), k = Math.cos(c.yaw), H = (f, r) => this.w.height(c.x + s * f + k * r, c.z + k * f - s * r), a = t.wb / 2, b = t.W / 2, f = (H(a, b) + H(a, -b)) / 2, r = (H(-a, b) + H(-a, -b)) / 2, l = (H(a, b) + H(-a, b)) / 2, q = (H(a, -b) + H(-a, -b)) / 2;
-    o.position.set(c.x, (f + r) / 2 + .05, c.z); o.rotation.set(-Math.atan2(f - r, t.wb) + (c.pitch || 0), c.yaw, Math.atan2(l - q, t.W) + (c.roll || 0), 'YXZ');
+    o.position.set(c.x, (f + r) / 2 + .01, c.z); o.rotation.set(-Math.atan2(f - r, t.wb) + (c.pitch || 0), c.yaw, Math.atan2(l - q, t.W) + (c.roll || 0), 'YXZ');
   }
   place(c, hide) { const o = Cars.tmp; this.pose(c, o); o.updateMatrix(); c.m = o.matrix.clone(); c.hidden = !!hide; this.dirty = true; }
   // Only parked cars near the camera are handed to the GPU.

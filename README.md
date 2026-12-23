@@ -2,7 +2,8 @@
 
 A small, painterly neighborhood to wander and drive around in the browser. Step off the porch, and take any parked car for a drive.
 
-- 330 buildings with measured roof shapes and heights, 11,000+ trees where trees really stand, real hills
+- 600+ buildings with measured roof shapes and heights, trees where trees really stand, real hills
+- Surveyed streets, sidewalks, driveways, fences, decks, pools, street lights and signs
 - 5 kinds of car (sedan, SUV, pickup, minivan, hatchback) in 20 colors each
 - Dusk, night, morning fog and afternoon
 - An oil-paint filter applied to every frame
@@ -36,6 +37,8 @@ Then open http://localhost:8000.
 
 - Layout data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). `data/world.json` is derived from it and is available under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
 - Ground colors, elevation, roof shapes and trees are derived from public-domain USGS imagery and lidar.
+- Building outlines, pavement, fences, decks, pools, street lights and signs come from Anne Arundel County open data.
+- Roof and driveway colors are sampled from Maryland's public six-inch aerial imagery.
 - Building age and style come from state open property assessment data.
 - Rendering uses [three.js](https://threejs.org) (MIT, see `vendor/THREE-LICENSE.txt`).
 
