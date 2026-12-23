@@ -4,6 +4,9 @@ A small, painterly neighborhood to wander and drive around in the browser. Step 
 
 - 1,500 buildings with measured roof shapes and heights, trees where trees really stand, real hills
 - Surveyed streets, sidewalks, driveways, fences, decks, pools, street lights and signs
+- The home and the local shops modelled by hand: burgers, gas, groceries, pharmacy, bank and post office
+- Cars that crumple, lose their lights and bumpers, smoke and finally give out; fences, signs and mailboxes that break
+- Every car can reach 120 mph
 - Traffic that keeps right, stops at stop signs and goes around you
 - 5 kinds of car (sedan, SUV, pickup, minivan, hatchback) in 20 colors each
 - Dusk, night, morning fog and afternoon
@@ -18,6 +21,7 @@ A small, painterly neighborhood to wander and drive around in the browser. Step 
 | Shift | Run |
 | E | Get in or out of a car |
 | Space | Handbrake |
+| R | Fix the car |
 | T | Change time of day |
 | H | Go home |
 | M / P / Q | Map / brushwork / picture quality |
@@ -43,4 +47,4 @@ Then open http://localhost:8000.
 - Building age and style come from state open property assessment data.
 - Rendering uses [three.js](https://threejs.org) (MIT, see `vendor/THREE-LICENSE.txt`).
 
-Siding colors, doors and windows are mostly invented.
+Siding colors, doors and windows of most houses are invented. Shop names and logos belong to their owners, who have nothing to do with this game.

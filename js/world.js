@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { rng, clamp, Mesher, toon } from './util.js';
+import { shops, handmade } from './shops.js';
 
 const noiseGLSL = `
 float h2(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
@@ -21,7 +22,7 @@ function brushy(mat, amount, streak) {
 export class World {
   constructor(data, tex, scene) {
     this.d = data; this.scene = scene; [this.x0, this.z0, this.x1, this.z1] = data.b;
-    this.cells = new Map(); this.lit = []; this.emissive = [];
+    this.cells = new Map(); this.floors = []; this.shrubs = []; this.fallen = [];
     this.terrain(tex); this.roads(tex.paving.image); this.buildings(); this.trees(); this.props();
   }
   height(x, z) {
@@ -31,6 +32,8 @@ export class World {
     const a = h[k], b = h[k + 1], c = h[k + gx], d = h[k + gx + 1];
     return (fx + fz <= 1 ? a + (b - a) * fx + (c - a) * fz : d + (c - d) * (1 - fx) + (b - d) * (1 - fz)) / 100;
   }
+  // What you stand on: the ground, or a porch.
+  floor(x, z) { let h = this.height(x, z); for (const f of this.floors) if (World.push(f, x, z, .05)) h = Math.max(h, f.y); return h; }
   terrain(tex) {
     const { gx, gz } = this.d, pos = [], uv = [], idx = [], W = this.x1 - this.x0, D = this.z1 - this.z0;
     for (let j = -1; j <= gz; j++) for (let i = -1; i <= gx; i++) {
@@ -73,14 +76,14 @@ export class World {
   nearby(x, z) { const s = new Set(), i = Math.floor(x / 12), j = Math.floor(z / 12); for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (const o of this.cells.get((i + a) * 4096 + j + b) || []) s.add(o); return s; }
   // Pushes a circle out of anything solid. Returns the corrected position and contact normal.
   resolve(x, z, r, extra = []) {
-    let nx = 0, nz = 0, hit = false;
+    let nx = 0, nz = 0, hit = false, what = null;
     for (let pass = 0; pass < 2; pass++) for (const o of [...this.nearby(x, z), ...extra]) {
-      if (o.fence && r < .5) continue; // people can hop a fence, cars can't
-      const p = World.push(o, x, z, r); if (p) { x += p[0] * p[2]; z += p[1] * p[2]; nx = p[0]; nz = p[1]; hit = true; }
+      if (o.gone || o.fence && r < .5) continue; // people can hop a fence
+      const p = World.push(o, x, z, r); if (p) { x += p[0] * p[2]; z += p[1] * p[2]; nx = p[0]; nz = p[1]; hit = true; if (o.car || !what) what = o; }
     }
     const e = 45, X = clamp(x, this.x0 + e, this.x1 - e), Z = clamp(z, this.z0 + e, this.z1 - e), edge = X !== x || Z !== z;
     if (edge) { nx = Math.sign(X - x); nz = Math.sign(Z - z); }
-    return { x: X, z: Z, nx, nz, hit: hit || edge, edge };
+    return { x: X, z: Z, nx, nz, hit: hit || edge, edge, what };
   }
   static push(o, x, z, r) {
     const dx = x - o.x, dz = z - o.z;
@@ -93,10 +96,18 @@ export class World {
     return [a * c + b * s, -a * s + b * c, k];
   }
 
+  // Things a car can flatten remember which triangles they are, so they can vanish from the big shared mesh.
+  smash(o) {
+    if (o.gone) return; o.gone = true; this.fallen.push(o);
+    for (const [k, a, b] of o.tris) { const at = this.propMesh[k].geometry.attributes.position; o.was ||= []; o.was.push([k, a, at.array.slice(a, b)]); at.array.fill(0, a, b); at.addUpdateRange(a, b - a); at.needsUpdate = true; }
+  }
+  unsmash() { for (const o of this.fallen) { o.gone = false; for (const [k, a, v] of o.was) { const at = this.propMesh[k].geometry.attributes.position; at.array.set(v, a); at.addUpdateRange(a, v.length); at.needsUpdate = true; } o.was = null; } this.fallen = []; }
+
   // ---- buildings -------------------------------------------------------
   buildings() {
     const chunks = new Map(); this.mail = [];
     this.d.buildings.forEach((b, n) => {
+      if (handmade(b)) return;
       const key = Math.floor(b.r[0][0] / 160) + ',' + Math.floor(b.r[0][1] / 160);
       if (!chunks.has(key)) chunks.set(key, { solid: new Mesher(), dark: new Mesher(), lit: new Mesher() });
       this.building(b, rng(n * 977 + 13), chunks.get(key));
@@ -104,6 +115,7 @@ export class World {
     const solid = toon({ vertexColors: true }), dark = toon({ vertexColors: true, emissive: '#1c2b33', emissiveIntensity: .5 });
     this.litMat = new THREE.MeshBasicMaterial({ color: '#ffb861', side: THREE.DoubleSide });
     for (const c of chunks.values()) for (const [M, mat, sh] of [[c.solid, solid, true], [c.dark, dark, false], [c.lit, this.litMat, false]]) { if (!M.p.length) continue; const m = new THREE.Mesh(M.geometry(), mat); m.castShadow = m.receiveShadow = sh; this.scene.add(m); }
+    shops(this);
   }
   // Footprint, roof shape, eave and ridge heights are measured; `b.s` is the recorded style and `b.y` the decade built.
   building(b, R, M) {
@@ -123,7 +135,7 @@ export class World {
     const lum = (b.c[0] + b.c[1] + b.c[2]) / 3, roof = new THREE.Color().setRGB(...b.c.map(v => clamp(lum + (v - lum) * 1.5 - 8, 42, 175) / 255), THREE.SRGBColorSpace), white = '#ddd8c8', found = '#77716a';
     const old = b.y && b.y < 1990, inset = b.k === 'big' || b.k === 'terrace' ? .1 : .32;
     const siding = pick(b.y >= 1990 || !b.y ? ['#d9d2bd', '#cfc4a6', '#c4b48f', '#b9b4a6', '#a9adab', '#ddd8ca', '#9aa5a8', '#bfae8c', '#8f9a92'] : ['#ddd8ca', '#d9d2bd', '#cdbf95', '#c4b48f', '#a9adab', '#8f9f97', '#b9b4a6', '#93a3ad']), brick = pick(['#8f5a49', '#85503f', '#9a6552', '#7c4c40']);
-    let wall = b.w ? b.w[0] : b.m === 'brick' ? brick : b.m === 'stucco' ? '#cbbda0' : siding, face = wall; if (!b.w && old && b.y >= 1960 && (st[0] === '1' || st === 'foyer' || st === 'level') && R() < .6) face = brick; else if (!b.w && b.y >= 1990 && R() < .25) face = brick; if (b.home) wall = face = '#94604c';
+    let wall = b.w ? b.w[0] : b.m === 'brick' ? brick : b.m === 'stucco' ? '#cbbda0' : siding, face = wall; if (!b.w && old && b.y >= 1960 && (st[0] === '1' || st === 'foyer' || st === 'level') && R() < .6) face = brick; else if (!b.w && b.y >= 1990 && R() < .25) face = brick; if (b.home) wall = face = '#a25d46';
     const dark = '#23282a', shut = b.home || b.w ? dark : pick([dark, dark, '#5d2a26', '#27424a', '#2f4636', null, null]), door = b.home ? '#e6e2d6' : pick(['#7d2f28', '#23454a', '#3c2c24', '#e0dac8', '#2f4a35', '#e0dac8']);
 
     // ---- roofs and walls straight from the fitted planes
@@ -172,22 +184,56 @@ export class World {
   yard(b, toW, main, front, dx, gx, R) {
     const [cx, cz] = b.r[0], tx = b.f[0] - cx, tz = b.f[1] - cz, L = Math.hypot(tx, tz); this.mail.push([b.f[0] - tx / L * 5.2 + tz / L * 3, b.f[1] - tz / L * 5.2 - tx / L * 3, Math.atan2(tx, tz)]);
   }
-  // The starting house, modelled by hand: brick rancher, recessed white-posted porch, two-car garage under a lower roof.
-  homeplace(b, { S, M, parts, main, toW, sink, roof, white, wall, win, garage, solidPart, front, inset }) {
-    const W = main.w, x0 = main.x - W / 2, split = main.x + W / 2, gar = parts[1], x1 = gar.x + gar.w / 2, gF = gar.z + gar.d / 2, gB = gar.z - gar.d / 2, back = main.z - main.d / 2, wing = x0 + 3.9, rec = 1.9, F = front - .35, B = back + .35, eave = 2.62, trim = '#e4e0d4', shutter = '#1f2426', sl = .33;
-    const slab = (a, c, f, bk, ye) => { const m = (f + bk) / 2, r = ye + (f - bk) / 2 * sl, T = .18; for (const [z, k] of [[f, 1], [bk, -1]]) { S.quad([a, r + T, m], [c, r + T, m], [c, ye + T, z], [a, ye + T, z], roof); S.quad([a, r, m], [c, r, m], [c, ye, z], [a, ye, z], trim); S.box((a + c) / 2, ye - .06, z - k * .03, c - a, .26, .08, trim); for (const x of [a, c]) S.quad([x, r - .1, m], [x, r + T, m], [x, ye + T, z], [x, ye - .1, z], trim); } for (const x of [a + .35, c - .35]) S.tri([x, ye, bk + .35], [x, ye, f - .35], [x, r - .1, m], wall); return r; };
-    const box = (a, c, f, bk, h) => S.box((a + c) / 2, sink, (f + bk) / 2, c - a, h - sink, f - bk, wall);
-    const top = slab(x0, split + .3, front, back, eave); slab(split - .2, x1, gF, gB, eave - .28);
-    box(x0 + .35, wing, F, B, eave); box(wing, split, F - rec, B, eave); box(split - .3, x1 - .35, gF - .35, gB + .35, eave - .28);
-    S.box((wing + split) / 2, sink, F - rec / 2, split - wing, -sink + .06, rec + .1, '#a39c90'); // porch floor
-    for (const x of [wing + .12, wing + (split - wing) * .37, split - .1]) S.box(x, 0, F - .06, .2, eave, .2, trim);
-    const P = F - rec, dx = wing + (split - wing) * .2; S.box(dx, .06, P + .02, 1.95, 2.25, .1, trim); S.box(dx, .06, P + .07, .95, 2.08, .08, '#efece2'); for (const e of [-1, 1]) { M.lit.box(dx + e * .72, .35, P + .07, .24, 1.7, .05, '#fff'); S.box(dx + e * .2, 1.2, P + .12, .2, .7, .02, '#d2cec2'); } S.box(dx + .36, 1, P + .13, .06, .1, .06, '#3a3a36'); M.lit.box(dx + 1.25, 1.7, P + .1, .15, .3, .15, '#fff');
-    win(wing + (split - wing) * .68, .75, P, 3.6, 1.35, 0, shutter, 3); win((x0 + wing) / 2, .9, F, 1.15, 1.25, 0, shutter); garage((split + x1) / 2 - .15, gF - .35, 5.4);
-    for (const x of [x0 + 2.5, x0 + 6.5, x0 + 10.5, x0 + 14.5]) win(x, .9, B, 1.1, 1.2, 1, null); for (const z of [main.z - 2, main.z + 1.5]) win(x0 + .35, .95, z, 1, 1.2, 2, null);
-    S.box(split - 1, 0, main.z - .6, .75, top + 1, 1.3, '#7f4c3e'); S.box(split - 1, top + 1, main.z - .6, .9, .12, 1.45, '#6b6660');
-    S.box(wing + .75, .06, P + .75, .5, .42, .5, '#cfcabb'); S.box(wing + .75, .48, P + .52, .5, .5, .07, '#cfcabb'); // porch chair
-    solidPart(main); solidPart(gar); this.shrubs ||= []; for (let x = wing + .6; x < split - .4; x += 1.7) if (Math.abs(x - dx) > 1.2) this.shrubs.push([...toW(x, F + .7), .38]); this.shrubs.push([...toW(x0 + .7, F + 1), .95]);
-    const [mx, mz] = [b.f[0] - 2.2, b.f[1] + 5.4]; this.mail.push([mx, mz, Math.PI]); this.shrubs.push([mx + .9, mz + .5, .8]); const [x, z] = toW(dx, F + 1.4); this.home = { x, z, yaw: b.n };
+  // The starting house, modelled by hand: brick rancher with a bedroom wing, a long recessed porch and a lower garage.
+  homeplace(b, { S, M, parts, main, toW, base, sink, roof, wall, garage, win }) {
+    const R = rng(91), gar = parts[1], x0 = main.x - main.w / 2 - .7, wing = x0 + 7.35, split = wing + 11.2, x1 = gar.x + gar.w / 2, F = main.z + main.d / 2 + 1, wF = F - 1.15, B = main.z - main.d / 2, gF = gar.z + gar.d / 2, rec = 2, eave = 2.62, trim = '#ebe8dd', shutter = '#1c2022', sl = .33, white = '#efece2';
+    roof = new THREE.Color('#494c50');
+    const bricks = ['#b06a50', '#8a4c3a', '#a35c45', '#bd7a5e', '#94523f', '#7c4436', '#b8735a'];
+    // rows of uneven brick across a wall: `P(u, v)` gives a point on it
+    const mottle = (P, u0, u1, top, cols = bricks) => { const n = (u1 - u0) * (top + .3) * 11 | 0; for (let i = 0; i < n; i++) { const w = .2 + R() * .32, u = u0 + R() * (u1 - u0 - w), v = -.3 + (R() * (top + .3) / .1 | 0) * .1, h = R() < .2 ? .19 : .09; if (v + h > top) continue; S.quad(P(u, v), P(u + w, v), P(u + w, v + h), P(u, v + h), cols[R() * 7 | 0]); } };
+    const gable = (x, k, f, bk, ye) => { const m = (f + bk) / 2, rise = (f - bk) / 2 * sl; for (let i = 0; i < 70; i++) { const v = R() * (rise - .15), h = (f - bk) / 2 * (1 - v / rise) - .5, z = m + (R() * 2 - 1) * h; S.quad([x + k, ye + v, z], [x + k, ye + v, z + .32], [x + k, ye + v + .09, z + .32], [x + k, ye + v + .09, z], bricks[R() * 7 | 0]); } };
+    const slab = (a, c, f, bk, ye) => {
+      const m = (f + bk) / 2, r = ye + (f - bk) / 2 * sl, T = .16;
+      for (const [z, k] of [[f, 1], [bk, -1]]) { S.quad([a, r + T, m], [c, r + T, m], [c, ye + T, z], [a, ye + T, z], roof); S.quad([a, r, m], [c, r, m], [c, ye, z], [a, ye, z], trim); S.box((a + c) / 2, ye - .08, z - k * .03, c - a, .26, .1, trim); S.box((a + c) / 2, ye + .05, z + k * .06, c - a, .1, .1, '#f4f2ea'); for (const x of [a, c]) S.quad([x, r - .12, m], [x, r + T, m], [x, ye + T, z], [x, ye - .12, z], trim);
+        for (let i = 0; i < (c - a) * 9; i++) { const t = R() * .93, w = .3 + R() * .5, x = a + R() * (c - a - w), p = q => [r + T + .012 - (r - ye) * q, m + (z - m) * q], [y0, q0] = p(t), [y1, q1] = p(t + .05); S.quad([x, y0, q0], [x + w, y0, q0], [x + w, y1, q1], [x, y1, q1], ['#3f4246', '#54575b', '#4d4f52', '#5c5f61'][R() * 4 | 0]); } }
+      for (const x of [a + .3, c - .3]) S.tri([x, ye, bk + .35], [x, ye, f - .35], [x, r - .1, m], wall); return r; };
+    const block = (a, c, f, bk, h) => S.box((a + c) / 2, sink, (f + bk) / 2, c - a, h - sink, f - bk, wall), solid = (a, c, f, bk, h) => { const [x, z] = toW((a + c) / 2, (f + bk) / 2); this.addObstacle({ x, z, hx: (c - a) / 2, hz: (f - bk) / 2, yaw: b.n, h: base + h }); };
+    const front = z => (u, v) => [u, v, z + .012], back = z => (u, v) => [u, v, z - .012], side = (x, k) => (u, v) => [x + k * .012, v, u];
+    const lower = eave - .5, P = F - .35 - rec, top = slab(wing, split + .3, F, B, eave), wt = slab(x0, wing + .02, wF, B, eave), gt = slab(split - .2, x1, gF, B - .1, lower);
+    const wx = x0 + .3, wz = wF - .35, b1 = B + .35, gx = x1 - .3, gz = gF - .35; block(wx, wing, wz, b1, eave); block(wing, split, P, b1, eave); block(split - .3, gx, gz, b1 - .1, lower);
+    solid(wx, wing, wz, b1, wt); solid(wing, split, P, b1, top); solid(split, gx, gz, b1, gt);
+    mottle(front(wz), wx, wing, eave); S.quad([wing, -.3, P + .006], [split, -.3, P + .006], [split, eave, P + .006], [wing, eave, P + .006], '#d08466'); mottle(front(P), wing, split, eave, ['#dc9275', '#b8705a', '#cf8062', '#e8a184', '#c07458', '#a8664f', '#de957a']); mottle(front(gz), split, gx, lower); mottle(side(wx, -1), b1, wz, eave); mottle(side(wing, 1), P, wz, eave); mottle(side(split, 1), gz, P, eave); mottle(side(gx, 1), b1, gz, lower); mottle(back(b1), wx, split, eave); mottle(back(b1 - .1), split, gx, lower); gable(wx, -.03, wF, B, eave); gable(wing + .3, -.03, F, B, eave); gable(split, .03, F, B, eave); gable(gx, .03, gF, B, lower);
+    // porch: concrete slab with a ledge, white posts, white ceiling
+    S.box((wing + split) / 2, sink, F - .3 - rec / 2, split - wing, .02 - sink, rec + .3, '#b3ada1'); S.box((wing + split) / 2, .02, F - .2, split - wing + .1, .06, .34, '#c6c1b4'); { const [x, z] = toW((wing + split) / 2, F - .3 - rec / 2); this.floors.push({ x, z, hx: (split - wing) / 2, hz: rec / 2 + .15, yaw: b.n, y: base + .03 }); }
+    S.box((wing + split) / 2, eave - .04, F - rec / 2 - .2, split - wing, .05, rec + .2, white); const x36 = wing + 4.05;
+    for (const x of [wing + .14, x36, split - .14]) { S.box(x, .05, F - .22, .19, eave - .05, .19, white); S.box(x, .05, F - .22, .27, .14, .27, white); S.box(x, eave - .22, F - .22, .27, .14, .27, white); }
+    // front door with one sidelight, storm door, lantern, step
+    const dx = wing + 2.55; S.box(dx + .22, .04, P + .02, 1.72, 2.3, .1, white); S.box(dx, .06, P + .08, .95, 2.1, .07, '#f3f1e9'); for (const [y, h] of [[.22, .75], [1.12, .85]]) for (const e of [-1, 1]) S.box(dx + e * .21, y, P + .12, .3, h, .015, '#dcd9cf'); S.box(dx - .37, 1, P + .13, .07, .12, .07, '#a58b45'); M.lit.box(dx + .8, .3, P + .08, .3, 1.8, .05, '#fff'); for (let i = 1; i < 4; i++) S.box(dx + .8, .3 + i * .45, P + .11, .3, .03, .02, white); S.box(dx - .85, 1.66, P + .1, .16, .32, .16, '#23272a'); M.lit.box(dx - .85, 1.7, P + .12, .11, .2, .16, '#fff'); S.box(dx, .03, P + .5, .95, .03, .55, '#5b4a3c');
+    // white porch chair, left of the door
+    { const x = wing + .95, z = P + .7; for (const [a, c] of [[-.24, -.22], [.24, -.22], [-.24, .22], [.24, .22]]) S.box(x + a, .04, z + c, .05, c < 0 ? .95 : .62, .05, white); S.box(x, .42, z, .54, .05, .5, white); S.box(x, .55, z - .23, .5, .42, .04, white); for (const e of [-1, 1]) S.box(x + e * .26, .62, z, .06, .04, .5, white); }
+    // big triple window with a wide middle pane, and two bedroom windows
+    const shut = (x, z, h, y) => { S.box(x, y, z + .05, .38, h, .06, shutter); for (let i = 1; i < 9; i++) S.box(x, y + h * i / 9, z + .085, .32, .02, .01, '#33383b'); };
+    const pane = (x, y, z, w, h, lit, rails) => { S.box(x, y - .07, z + .03, w + .14, h + .14, .07, white); (lit ? M.lit : M.dark).box(x, y, z + .06, w, h, .05, '#2a3a42'); if (rails) S.box(x, y + h / 2 - .025, z + .09, w, .05, .03, white); for (const e of [-1, 1]) S.box(x + e * w * .2, y, z + .088, .02, h, .01, white); S.box(x, y - .13, z + .08, w + .24, .07, .16, white); };
+    const tx = wing + 7.75; pane(tx, .72, P, 1.75, 1.42, true); for (const e of [-1, 1]) { pane(tx + e * 1.36, .72, P, .82, 1.42, false, true); shut(tx + e * 2.03, P, 1.56, .65); }
+    for (const [x, l] of [[x0 + 1.75, false], [wing - 1.65, true]]) { pane(x, .85, wz, 1.0, 1.32, l, true); for (const e of [-1, 1]) shut(x + e * .76, wz, 1.46, .78); }
+    // garage: two single doors with a brick pier between and a row of small panes near the top
+    garage((split + gx) / 2, gz, 5.4); S.box((split + gx) / 2, 2.0, gz + .03, .05, .02, .02, '#000'); S.box((split + gx) / 2, 1.5, gz + .1, .16, .3, .14, '#23272a'); M.lit.box((split + gx) / 2, 1.54, gz + .12, .1, .2, .14, '#fff');
+    // chimney where the main roof meets the garage, vents, downspouts
+    { const x = split - .75, z = 2.15; S.box(x, 0, z, .85, top + .75, 1.25, wall); for (const [k, m] of [[1, 0], [-1, 0]]) mottle((u, v) => [x + u, v + 3.2, z + k * (.625 + .012)], -.42, .42, top - 2.5); mottle((u, v) => [x + .437, v + 3.2, z + u], -.62, .62, top - 2.5); mottle((u, v) => [x - .437, v + 3.2, z + u], -.62, .62, top - 2.5); S.box(x, top + .75, z, 1.0, .12, 1.4, '#a9a498'); S.box(x, top + .87, z, .3, .25, .3, '#8d5a48'); }
+    for (const [x, z, h] of [[wing + 2, -1.6, .45], [wing + 5.2, -2.4, .35], [wing + 7, -2, .4], [wing + 3.4, -3.1, .3]]) { const y = eave + (z - B) * sl + .14; S.box(x, y, z, .13, h, .13, '#d8d5ca'); } S.box(wing + 1, eave + 1.05, -2.6, .5, .3, .5, '#c9c6bb');
+    for (const [x, z] of [[wx + .06, wz + .07], [split - .02, P + rec - .2], [gx - .06, gz + .07]]) S.box(x, sink, z, .09, (x > split ? lower : eave) - sink, .07, white);
+    // back: sliding door onto the patio, windows
+    for (const x of [x0 + 1.6, x0 + 4.6, x0 + 13.2, x0 + 16]) win(x, .95, b1, 1, 1.15, 1, null); win(split + 2, .95, b1 - .1, .9, .9, 1, null); S.box(wing + 1.2, 0, b1 - .03, 2.1, 2.2, .08, white); M.lit.box(wing + .72, .08, b1 - .08, .86, 2, .05, '#fff'); M.dark.box(wing + 1.68, .08, b1 - .08, .86, 2, .05, '#2a3a42'); for (const z of [-2, 2.2]) win(wx, 1.0, z, .95, 1.1, 2, null); S.box(gx + .03, 0, -2, .05, 2.05, .9, white);
+    // patio, pebble bed, brick path, table and chairs (surveyed from the air)
+    const flat = (pts, y, col) => { const h = Math.max(...pts.map(p => this.height(...p))) + y, c = Math.cos(b.n), s = Math.sin(b.n), [ox, oz] = b.r[0], q = pts.map(([x, z]) => { const a = x - ox, d = z - oz; return [a * c - d * s, h - base, a * s + d * c]; }); for (let i = 1; i < q.length - 1; i++) S.tri(q[0], q[i], q[i + 1], col); q.forEach((v, i) => { const w = q[(i + 1) % q.length]; S.quad(v, w, [w[0], w[1] - .8, w[2]], [v[0], v[1] - .8, v[2]], '#a39c8c'); }); return h - base; };
+    const py = flat([[-1.6, 6.9], [5.6, 5.5], [6.2, 9.4], [-.6, 11]], .05, '#cfcabd'); flat([[-6.4, 9.5], [-1.4, 8.7], [-1.0, 10.1], [-6.2, 10.7]], .05, '#cfcabd'); flat([[-6.2, 8.1], [-1.7, 7.2], [-1.6, 8.8], [-6.2, 9.6]], .07, '#8a7a5c'); flat([[-7.9, 8.2], [-6.5, 8.0], [-6, 14.1], [-7.2, 14.4]], .05, '#9a6552'); const L = (x, z) => { const a = x - b.r[0][0], d = z - b.r[0][1], c = Math.cos(b.n), s = Math.sin(b.n); return [a * c - d * s, a * s + d * c]; };
+    { const [x, z] = L(4, 8); for (let i = 0; i < 8; i++) { const a = i / 8 * 6.283, d = (i + 1) / 8 * 6.283; S.tri([x, py + .72, z], [x + Math.cos(a) * .62, py + .72, z + Math.sin(a) * .62], [x + Math.cos(d) * .62, py + .72, z + Math.sin(d) * .62], '#4d5558'); } S.box(x, py, z, .08, .72, .08, '#3a4144'); for (const a of [.4, 2, 3.6, 5.2]) { const u = x + Math.cos(a) * 1.05, v = z + Math.sin(a) * 1.05; S.box(u, py + .4, v, .45, .05, .45, '#4d5558'); S.box(u + Math.cos(a) * .2, py + .45, v + Math.sin(a) * .2, .42, .45, .42 * .2, '#4d5558'); S.box(u, py, v, .06, .4, .06, '#3a4144'); } const [gX, gZ] = L(-.2, 9.6); S.box(gX, py, gZ, 1.1, .85, .55, '#23272a'); S.box(gX, py + .85, gZ, .95, .3, .5, '#2f3437'); const w = toW(x, z); this.addObstacle({ x: w[0], z: w[1], r: 1.1, h: -1e9 }); }
+    // planting: mulch bed, one big rhododendron between the bedroom windows, low plants along the porch
+    const bed = (a, c, f, k) => { const g = (x, z) => [x, this.height(...toW(x, z)) - base + .05, z], n = Math.ceil((c - a) / 1.2); for (let i = 0; i < n; i++) { const u = a + (c - a) * i / n, v = a + (c - a) * (i + 1) / n; for (const [p, q] of [[k, (f + k) / 2], [(f + k) / 2, f]]) S.quad(g(u, p), g(v, p), g(v, q), g(u, q), '#5b4634'); } }; bed(wx, wing + .1, wz + 1.7, wz); bed(dx + 1.2, split + .2, F + 1.05, F - .1); bed(wing + .1, dx - .9, F + 1.05, F - .1);
+    const put = (x, z, r, col, sy) => this.shrubs.push([...toW(x, z), r, col, sy]); for (const [x, z, r] of [[-.75, 1.05, .95], [.55, 1.0, 1.05], [-.1, 1.35, .9], [1.25, .85, .7]]) put((x0 + wing) / 2 + x, wz + z, r, '#35523a', 1.12); for (const [x, r] of [[x0 + .8, .42], [wing - .5, .4]]) put(x, wz + .8, r, '#5f7a4c');
+    for (let i = 0, x = dx + 1.6; x < split; x += .82, i++) put(x, F + .5, i % 3 ? .3 : .42, ['#6c7f48', '#4f6b45', '#7f8a4a', '#8a5a48'][i % 4]); put(wing + .7, F + .5, .4, '#4f6b45'); put(split + .5, gz + 3.2, .5, '#5f7a4c');
+    // mailbox on a white-finialled black post, beside a round barberry at the foot of the drive
+    const [mx, mz] = [-11.75, -18.3]; this.homeMail = [mx, mz, Math.PI + .15]; this.shrubs.push([-11.1, -17.5, .72, '#7a3f35', .95], [-10.5, -18, .4, '#6d4038']); const [x, z] = toW(dx, F + 1.0); this.home = { x, z, yaw: b.n };
   }
 
   // ---- greenery ----------------------------------------------------------
@@ -206,31 +252,33 @@ export class World {
     const mat = toon({ vertexColors: true }), q = new THREE.Object3D();
     for (const [key, l] of chunks) { const m = new THREE.InstancedMesh(kinds[+key.split(',')[2]], mat, l.length); l.forEach(([x, z, s, h, a, c], i) => { q.position.set(x, this.height(x, z), z); q.scale.set(s, h, s); q.rotation.y = a; q.updateMatrix(); m.setMatrixAt(i, q.matrix); m.setColorAt(i, c); }); m.castShadow = m.receiveShadow = true; this.scene.add(m); m.computeBoundingSphere(); const lo = new THREE.InstancedMesh(kinds[+key.split(',')[2] + 3], mat, l.length); lo.instanceMatrix = m.instanceMatrix; lo.instanceColor = m.instanceColor; lo.boundingSphere = m.boundingSphere; this.scene.add(lo); this.groves.push([m, lo]); }
     const sh = new Mesher(); blob(sh, 0, .35, 0, 1, 1, '#ffffff', .8);
-    const sm = new THREE.InstancedMesh(sh.geometry(), mat, this.shrubs.length); this.shrubs.forEach(([x, z, s], i) => { q.position.set(x, this.height(x, z), z); q.scale.setScalar(s); q.rotation.y = i; q.updateMatrix(); sm.setMatrixAt(i, q.matrix); sm.setColorAt(i, new THREE.Color(cols[i % 6])); }); sm.castShadow = sm.receiveShadow = true; this.scene.add(sm);
+    const sm = new THREE.InstancedMesh(sh.geometry(), mat, this.shrubs.length); this.shrubs.forEach(([x, z, s, c, sy], i) => { q.position.set(x, this.height(x, z), z); q.scale.set(s, s * (sy || 1), s); q.rotation.y = i; q.updateMatrix(); sm.setMatrixAt(i, q.matrix); sm.setColorAt(i, new THREE.Color(c || cols[i % 6]).multiplyScalar(c ? 1.25 : 1)); }); sm.castShadow = sm.receiveShadow = true; this.scene.add(sm);
   }
   // Nearby groves get full trees and shadows, distant ones a cheaper stand-in, and fogged-out ones nothing.
   cull(p, far) { for (const [a, b] of this.groves) { const s = a.boundingSphere, d = Math.hypot(s.center.x - p.x, s.center.z - p.z) - s.radius; a.visible = d < 25; b.visible = !a.visible && d < far; } }
   props() { // lights, signs, fences, decks and pools, all at surveyed positions
     const M = new Mesher(), lit = new Mesher(), water = new Mesher(), at = (x, z, yaw) => { const y = this.height(x, z); M.at(x, y, z, yaw); lit.at(x, y, z, yaw); };
-    for (const [x, z, yaw] of this.mail) { if (this.onRoad(x, z)) continue; at(x, z, yaw); M.box(0, -.2, 0, .1, 1.2, .1, '#6b5a48'); M.box(0, 1, .05, .22, .24, .5, '#3c4346'); M.box(.13, 1.12, .1, .03, .2, .05, '#a5402f'); }
-    for (const [x, z, yaw, pole] of this.d.lamps) { at(x, z, yaw); this.addObstacle({ x, z, r: pole ? .18 : .1, h: -1e9 });
+    const mark = () => [M.p.length, lit.p.length], knock = (o, from, min, col) => { o.tris = [[0, from[0], M.p.length], [1, from[1], lit.p.length]].filter(t => t[2] > t[1]); o.brk = min; o.col = col; this.addObstacle(o); };
+    for (const [x, z, yaw] of this.mail) { if (this.onRoad(x, z)) continue; const m0 = mark(); at(x, z, yaw); M.box(0, -.2, 0, .1, 1.2, .1, '#6b5a48'); M.box(0, 1, .05, .22, .24, .5, '#3c4346'); M.box(.13, 1.12, .1, .03, .2, .05, '#a5402f'); knock({ x, z, r: .1, h: -1e9 }, m0, 1.5, '#6b5a48'); }
+    { const [x, z, yaw] = this.homeMail, m0 = mark(); at(x, z, yaw); M.box(0, -.3, 0, .12, 1.95, .12, '#1f2325'); M.box(0, 1.65, 0, .17, .05, .17, '#1f2325'); M.box(0, 1.7, 0, .1, .1, .1, '#1f2325'); M.box(0, .95, .12, .1, .08, .62, '#1f2325'); M.box(0, 1.03, .16, .24, .26, .54, '#23282a'); M.box(0, 1.29, .16, .16, .04, .54, '#23282a'); M.box(.14, 1.15, .2, .03, .18, .05, '#a5402f'); M.box(0, .62, .07, .5, .2, .03, '#2b3032'); knock({ x, z, r: .1, h: -1e9 }, m0, 1.5, '#1f2325'); }
+    for (const [x, z, yaw, pole] of this.d.lamps) { const m0 = mark(); at(x, z, yaw); if (pole) this.addObstacle({ x, z, r: .18, h: -1e9 });
       if (pole) { M.box(0, -.4, 0, .26, 10.4, .26, '#5d4c3d'); M.box(0, 9.1, 0, 1.9, .12, .12, '#5d4c3d'); M.box(0, 7.7, 1.1, .08, .08, 2.2, '#8b8f8c'); M.box(0, 7.62, 2.2, .3, .15, .6, '#8b8f8c'); lit.box(0, 7.52, 2.25, .26, .1, .4, '#fff'); }
-      else { M.box(0, -.3, 0, .3, .8, .3, '#23272a'); M.box(0, .4, 0, .11, 3.5, .11, '#23272a'); lit.box(0, 3.92, 0, .24, .38, .24, '#fff'); M.box(0, 3.86, 0, .34, .06, .34, '#23272a'); M.box(0, 4.3, 0, .4, .07, .4, '#23272a'); M.box(0, 4.37, 0, .2, .14, .2, '#23272a'); } }
+      else { M.box(0, -.3, 0, .3, .8, .3, '#23272a'); M.box(0, .4, 0, .11, 3.5, .11, '#23272a'); lit.box(0, 3.92, 0, .24, .38, .24, '#fff'); M.box(0, 3.86, 0, .34, .06, .34, '#23272a'); M.box(0, 4.3, 0, .4, .07, .4, '#23272a'); M.box(0, 4.37, 0, .2, .14, .2, '#23272a'); knock({ x, z, r: .1, h: -1e9 }, m0, 7, '#23272a'); } }
     const font = { S: 'fcf3f', T: 'f4444', O: 'f999f', P: 'f9f88', 2: 'f1f8f', 5: 'f8f1f' }, text = (t, y, h, col) => { const u = h / 5, w = t.length * 5 - 1; [...t].forEach((ch, i) => [...font[ch]].forEach((row, j) => { for (let k = 0; k < 4; k++) if (parseInt(row, 16) >> (3 - k) & 1) M.box((i * 5 + k + .5 - w / 2) * u * .8, y + (4 - j) * u, .075, u * .8, u, .01, col); })); };
     const plate = (n, r, y, col, z, rot = 0) => { for (let i = 0; i < n; i++) { const a = rot + i / n * 6.2832, b = rot + (i + 1) / n * 6.2832; M.tri([0, y, z], [Math.cos(a) * r, y + Math.sin(a) * r, z], [Math.cos(b) * r, y + Math.sin(b) * r, z], col); } };
-    for (const [x, z, yaw, k] of this.d.signs) { at(x, z, yaw); this.addObstacle({ x, z, r: .06, h: -1e9 }); M.box(0, -.2, 0, .06, k === 'name' ? 2.9 : 2.8, .05, '#7d827f');
+    for (const [x, z, yaw, k] of this.d.signs) { const m0 = mark(); at(x, z, yaw); M.box(0, -.2, 0, .06, k === 'name' ? 2.9 : 2.8, .05, '#7d827f');
       if (k === 'stop') { const o = Math.PI / 8; plate(8, .41, 2.45, '#8b8f8c', .035, o); plate(8, .41, 2.45, '#e4e0d4', .045, o); plate(8, .37, 2.45, '#a8261f', .06, o); text('STOP', 2.34, .22, '#ece8dc'); }
       else if (k === 'speed') { M.box(0, 1.95, .04, .6, .76, .03, '#e4e0d4'); text('25', 2.05, .34, '#23272a'); M.box(0, 2.52, .06, .4, .05, .01, '#23272a'); }
       else if (k === 'warn') { plate(4, .5, 2.4, '#8b8f8c', .035); plate(4, .5, 2.4, '#d3a52f', .05); }
       else if (k === 'park') { M.box(0, 2.05, .04, .3, .45, .03, '#e4e0d4'); plate(10, .1, 2.33, '#a8261f', .06); }
-      else { M.box(0, 2.5, 0, .85, .2, .04, '#2c5a44'); M.box(0, 2.72, 0, .04, .2, .85, '#2c5a44'); } }
+      else { M.box(0, 2.5, 0, .85, .2, .04, '#2c5a44'); M.box(0, 2.72, 0, .04, .2, .85, '#2c5a44'); } knock({ x, z, r: .06, h: -1e9 }, m0, 2, k === 'stop' ? '#a8261f' : '#7d827f'); }
     for (const l of this.d.fences) for (let i = 0; i < l.length - 1; i++) { const [a, b] = l[i], [c, d] = l[i + 1], L = Math.hypot(c - a, d - b); if (L < .3) continue; const n = Math.ceil(L / 2.4), yaw = Math.atan2(c - a, d - b);
-      this.addObstacle({ x: (a + c) / 2, z: (b + d) / 2, yaw, hx: .06, hz: L / 2, h: -1e9, fence: true }); M.at(0, 0, 0, 0);
-      for (let k = 0; k <= n; k++) { const x = a + (c - a) * k / n, z = b + (d - b) * k / n, y = this.height(x, z); M.box(x, y - .2, z, .1, 1.45, .1, '#6f6152'); if (k < n) { const X = a + (c - a) * (k + 1) / n, Z = b + (d - b) * (k + 1) / n, Y = this.height(X, Z); for (const [u, v] of [[.25, .37], [.65, .77], [1.05, 1.17]]) M.quad([x, y + u, z], [X, Y + u, Z], [X, Y + v, Z], [x, y + v, z], '#85755f'); } } }
+      M.at(0, 0, 0, 0); let m0 = mark(), k0 = 0; const cutAt = k => { const u = (k0 + k) / 2 / n; if (k > k0) knock({ x: a + (c - a) * u, z: b + (d - b) * u, yaw, hx: .06, hz: L * (k - k0) / n / 2, h: -1e9, fence: true }, m0, 5, '#85755f'); m0 = mark(); k0 = k; };
+      for (let k = 0; k <= n; k++) { if (k && k < n && k % 2 === 0) cutAt(k); const x = a + (c - a) * k / n, z = b + (d - b) * k / n, y = this.height(x, z); M.box(x, y - .2, z, .1, 1.45, .1, '#6f6152'); if (k < n) { const X = a + (c - a) * (k + 1) / n, Z = b + (d - b) * (k + 1) / n, Y = this.height(X, Z); for (const [u, v] of [[.25, .37], [.65, .77], [1.05, 1.17]]) M.quad([x, y + u, z], [X, Y + u, Z], [X, Y + v, Z], [x, y + v, z], '#85755f'); } } cutAt(n); }
     const poly = (G, p, top, col, skirt, scol) => { const f = THREE.ShapeUtils.triangulateShape(p.map(v => new THREE.Vector2(...v)), []); G.at(0, 0, 0, 0); for (const t of f) G.tri(...t.map(i => [p[i][0], top, p[i][1]]), col); if (skirt) p.forEach((v, i) => { const w = p[(i + 1) % p.length]; M.at(0, 0, 0, 0); M.quad([v[0], top, v[1]], [w[0], top, w[1]], [w[0], top - skirt, w[1]], [v[0], top - skirt, v[1]], scol); }); };
     for (const p of this.d.decks) poly(M, p, Math.max(...p.map(v => this.height(...v))) + .45, '#8d7458', 1.1, '#6a5744');
     for (const p of this.d.pools) { const y = Math.max(...p.map(v => this.height(...v))) + .1, cx = p.reduce((a, v) => a + v[0], 0) / p.length, cz = p.reduce((a, v) => a + v[1], 0) / p.length, out = p.map(([x, z]) => { const l = Math.hypot(x - cx, z - cz) || 1; return [x + (x - cx) / l * .45, z + (z - cz) / l * .45]; }); poly(M, out, y, '#c2baa7', .8, '#a39c8c'); poly(water, p, y + .03, '#3f9aa3'); this.addObstacle({ x: cx, z: cz, r: Math.min(...p.map(v => Math.hypot(v[0] - cx, v[1] - cz))) + .2, h: -1e9 }); }
-    const add = (g, m, s) => { const o = new THREE.Mesh(g.geometry(), m); o.castShadow = o.receiveShadow = s; this.scene.add(o); };
-    add(M, toon({ vertexColors: true }), true); add(lit, this.litMat, false); add(water, toon({ vertexColors: true, emissive: '#174b55', emissiveIntensity: .6 }), false);
+    const add = (g, m, s) => { const o = new THREE.Mesh(g.geometry(), m); o.castShadow = o.receiveShadow = s; this.scene.add(o); return o; };
+    this.propMesh = [add(M, toon({ vertexColors: true }), true), add(lit, this.litMat, false)]; for (const m of this.propMesh) m.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage); add(water, toon({ vertexColors: true, emissive: '#174b55', emissiveIntensity: .6 }), false);
   }
 }

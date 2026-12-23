@@ -44,6 +44,7 @@ export class Traffic {
   // Position on the path, shifted sideways when passing something.
   spot(a, s) { const p = this.at(a, s); if (Math.abs(a.side) < .01) return p; const q = this.at(a, s + 1), r = this.at(a, Math.max(0, s - 1)), l = Math.hypot(q[0] - r[0], q[1] - r[1]) || 1; return [p[0] - (q[1] - r[1]) / l * a.side, p[1] + (q[0] - r[0]) / l * a.side]; }
   spawn(c, me) {
+    this.cars.wreck.mend(c);
     let best = null, score = -9; const lo = this.first ? 35 : NEAR, hi = this.first ? 230 : FAR;
     for (let i = 0; i < 40; i++) {
       const l = this.lanes[this.R() * this.lanes.length | 0]; if (l.len < 14) continue; const s = 4 + this.R() * (l.len - 10), p = along(l, s), dx = me.x - p[0], dz = me.z - p[1], D = Math.hypot(dx, dz); if (D < lo || D > hi) continue;
@@ -63,7 +64,7 @@ export class Traffic {
   step(dt, player) {
     this.t += dt; const act = this.cars.active, me = { x: player.x, z: player.z };
     for (const c of this.pool) {
-      if (c === act) continue; const D = Math.hypot(c.x - me.x, c.z - me.z); if (c.hidden || D > GONE) { if (!this.spawn(c, me)) continue; } if (!c.ai) continue; // left parked by the player until out of sight
+      if (c === act || this.cars.wreck.loose.has(c)) continue; const D = Math.hypot(c.x - me.x, c.z - me.z); if (c.hidden || D > GONE) { if (!this.spawn(c, me)) continue; } if (!c.ai) continue; // left parked by the player until out of sight
       const a = c.ai, l = a.q[0], T = TYPES[c.type]; let v = l.v, left = l.len - a.s; a.ghost -= dt;
       let run = left; for (const q of a.q.slice(1, 3)) { v = Math.min(v, Math.sqrt(q.v * q.v + 5 * Math.max(0, run))); run += q.len; }
       if (l.n1 !== undefined && this.nodes[l.n1][2] === 0 && a.q.length > 1 && !a.go) { // stop signs, and giving way at junctions
