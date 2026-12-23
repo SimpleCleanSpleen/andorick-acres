@@ -1,43 +1,41 @@
 import * as THREE from 'three';
 import { World } from './world.js';
 import { Painter } from './post.js';
+import { Sky } from './sky.js';
+import { loadMaterials, patchLights, shared } from './mat.js';
 import { Cars, TYPES } from './cars.js';
 import { Traffic } from './traffic.js';
 import { Player } from './player.js';
+import { Plants } from './plants.js';
 import { clamp, lerp, damp, wrap } from './util.js';
 const $ = id => document.getElementById(id), store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
 
+// dir: where the sun (or moon) is. fog: how thick the air is, and how fast it thins with height.
 const TIMES = [
-  { name: 'Dusk', sun: '#ffae62', si: 3.1, dir: [-.75, .36, -.42], sky: '#7f9aa3', ground: '#5a4a3c', hi: 3.9, top: '#33545f', hor: '#dba673', fog: '#b89a7e', near: 35, far: 390, shadow: '#3f5a66', light: '#ffc58c', exp: 1.10, lamps: .5 },
-  { name: 'Night', sun: '#7fa3c4', si: 1.0, dir: [.45, .7, -.35], sky: '#3b5a70', ground: '#182428', hi: 4.2, top: '#0b1a26', hor: '#23434f', fog: '#1b343f', near: 12, far: 230, shadow: '#2a5266', light: '#ffdca4', exp: 1.09, lamps: 1.3 },
-  { name: 'Morning fog', sun: '#f2dcb4', si: 1.7, dir: [.8, .4, -.3], sky: '#a9bcb8', ground: '#5d6256', hi: 4.4, top: '#839c9d', hor: '#cfcbb4', fog: '#b7bdaf', near: 8, far: 190, shadow: '#4a6468', light: '#ffe8c0', exp: 1.05, lamps: .45 },
-  { name: 'Afternoon', sun: '#ffe9bd', si: 3.1, dir: [.4, .85, -.45], sky: '#9fc0c6', ground: '#6b6449', hi: 4.2, top: '#4b8290', hor: '#c9d0b6', fog: '#aebfb3', near: 60, far: 480, shadow: '#48686c', light: '#fff0c8', exp: 1.00, lamps: .12 },
-].map(t => { for (const k of ['sun', 'sky', 'ground', 'top', 'hor', 'fog', 'shadow', 'light']) t[k] = new THREE.Color(t[k]); t.dir = new THREE.Vector3(...t.dir).normalize(); return t; });
+  { name: 'Golden hour', dir: [-.80, .25, -.55], sun: 7.6, tint: '#ffd3a0', haze: 2.3, sky: 1.25, skyAdd: '#07080a', disc: 1, cover: .47, night: 0, fog: .0011, fogH: 55, near: 14, fogTint: '#fff4e8', exp: .66, lamps: .22, glow: .55, shafts: .5, warm: '#fff3df', cool: '#dfeef6', sat: 1.16, env: 1.75 },
+  { name: 'Night', dir: [.45, .62, -.42], sun: .62, tint: '#a9c4ff', haze: 1, sky: .014, skyAdd: '#1a2740', disc: .10, cover: .40, night: 1, fog: .0016, fogH: 40, near: 8, fogTint: '#d6e4ff', exp: 2.9, lamps: 1.5, glow: 1.0, shafts: 0, warm: '#fff1dc', cool: '#cfe2ff', sat: 1.12, env: 1.1 },
+  { name: 'Morning fog', dir: [.80, .26, -.48], sun: 4.0, tint: '#ffe2bd', haze: 3.4, sky: 1.15, skyAdd: '#1c1e20', disc: .6, cover: .62, night: 0, fog: .0105, fogH: 30, near: 4, fogTint: '#fffaf2', exp: .92, lamps: .35, glow: .8, shafts: .8, warm: '#fff6e6', cool: '#e2eef2', sat: 1.04, env: 1.45 },
+  { name: 'Afternoon', dir: [-.58, .74, -.34], sun: 9.5, tint: '#fff3e2', haze: 1.1, sky: 1.15, skyAdd: '#04070c', disc: 1, cover: .52, night: 0, fog: .00062, fogH: 70, near: 30, fogTint: '#ffffff', exp: .50, lamps: 0, glow: .35, shafts: .15, warm: '#fffaf0', cool: '#e6f1fa', sat: 1.16, env: 1.8 },
+].map(t => { for (const k of ['tint', 'skyAdd', 'fogTint', 'warm', 'cool']) t[k] = new THREE.Color(t[k]); t.dir = new THREE.Vector3(...t.dir).normalize(); return t; });
 
 const canvas = $('view'); let renderer;
 try { renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' }); } catch (e) { $('load').textContent = 'This game needs WebGL, which this browser has turned off.'; throw e; }
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.info.autoReset = false; renderer.shadowMap.autoUpdate = false;
-const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(55, 1, .15, 900), painter = new Painter(renderer);
-scene.fog = new THREE.Fog('#000', 10, 300);
-const hemi = new THREE.HemisphereLight(), sun = new THREE.DirectionalLight(); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -75, right: 75, top: 75, bottom: -75, near: 1, far: 320 }); sun.shadow.normalBias = .09; sun.shadow.bias = -.0006; scene.add(hemi, sun, sun.target);
-const sky = new THREE.Mesh(new THREE.SphereGeometry(800, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, fogc: { value: new THREE.Color() }, sunc: { value: new THREE.Color() }, dir: { value: new THREE.Vector3() }, time: { value: 0 } },
-  vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader: `varying vec3 d;uniform vec3 top,hor,fogc,sunc,dir;uniform float time;
-  float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
-  float fb(vec2 p){return n(p)*.5+n(p*2.1+3.)*.28+n(p*4.3+9.)*.15+n(p*9.)*.07;}
-  void main(){vec3 v=normalize(d);float y=max(v.y,0.);vec3 c=mix(hor,top,pow(smoothstep(0.,.62,y),.7));vec2 p=v.xz/(y+.22);float k=fb(p*vec2(1.1,2.3)+time*.006);float s=max(dot(v,dir),0.);
-  float cl=smoothstep(.42,.66,k);c=mix(c,mix(top*.75+hor*.25,hor*1.15+sunc*.18,smoothstep(.45,.8,k+s*.18)),cl*.75);c+=sunc*(pow(s,6.)*.2+pow(s,90.)*.6);c+=sunc*smoothstep(.9988,.9992,s)*1.5;
-  gl_FragColor=vec4(mix(fogc,c,smoothstep(-.01,.16,v.y)),1.);}` })); sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.info.autoReset = false; renderer.shadowMap.autoUpdate = false; renderer.toneMapping = THREE.NoToneMapping; patchLights();
+const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(50, 1, .15, 1500), painter = new Painter(renderer), sky = new Sky(renderer, scene);
+// One sun, two shadow maps: a sharp one around the camera and a wide one for everything further off.
+const NEAR = 46, FAR = 270, mkSun = (r, px, bias, nb) => { const l = new THREE.DirectionalLight(); l.castShadow = true; l.shadow.mapSize.set(px, px); Object.assign(l.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 620 }); l.shadow.bias = bias; l.shadow.normalBias = nb; scene.add(l, l.target); return l; };
+const sun = mkSun(NEAR, 2048, -.00012, .045), sunFar = mkSun(FAR, 2048, -.0009, .32); sunFar.shadow.autoUpdate = false; let farAt = null;
 
 const st = { mode: 'load', time: store.get('aa-time') ?? 0, yaw: 0, pitch: .16, dist: 4.6, idle: 9, map: true, keys: {}, camAt: new THREE.Vector3(), first: true }; if (!TIMES[st.time]) st.time = 0;
-let world, cars, traffic, player, mapImg;
+let world, cars, traffic, player, plants, mapImg;
 const cur = {}; for (const k in TIMES[0]) cur[k] = TIMES[st.time][k]?.clone ? TIMES[st.time][k].clone() : TIMES[st.time][k];
-function light(dt) {
-  const t = TIMES[st.time], k = 1 - Math.exp(-dt * 1.6); for (const n in t) { if (n === 'name') continue; if (n === 'dir') cur.dir.lerp(t.dir, k).normalize(); else if (t[n].isColor) cur[n].lerp(t[n], k); else cur[n] = lerp(cur[n], t[n], k); }
-  hemi.color.copy(cur.sky); hemi.groundColor.copy(cur.ground); hemi.intensity = cur.hi; sun.color.copy(cur.sun); sun.intensity = cur.si; scene.fog.color.copy(cur.fog); scene.fog.near = cur.near; scene.fog.far = cur.far; cam.far = 900;
-  const u = sky.material.uniforms; u.top.value.copy(cur.top); u.hor.value.copy(cur.hor); u.fogc.value.copy(cur.fog); u.sunc.value.copy(cur.sun); u.dir.value.copy(cur.dir); u.time.value += dt;
-  const g = painter.grade.uniforms; g.shadow.value.copy(cur.shadow).convertLinearToSRGB(); g.light.value.copy(cur.light).convertLinearToSRGB().multiplyScalar(.68); g.exposure.value = cur.exp;
-  world.litMat.color.set('#ffb35c').multiplyScalar(.35 + cur.lamps * 1.15); cars.activeHead.color.set('#fff0c4').multiplyScalar(.7 + cur.lamps); cars.night = cur.lamps; world.signMat.emissiveIntensity = .12 + cur.lamps * .55; cars.lamp.intensity = cars.active && !cars.active.blind ? cur.lamps * cur.lamps * 170 : 0;
+cur.sunCol = new THREE.Color();
+function light(dt, now) {
+  const t = TIMES[st.time], k = now ? 1 : 1 - Math.exp(-dt * 1.8); for (const n in t) { if (n === 'name') continue; if (n === 'dir') cur.dir.lerp(t.dir, k).normalize(); else if (t[n].isColor) cur[n].lerp(t[n], k); else cur[n] = lerp(cur[n], t[n], k); }
+  const a = Sky.sun(cur.dir, cur.haze), m = Math.max(...a); cur.sunCol.setRGB(a[0] / m, a[1] / m, a[2] / m).multiply(cur.tint); sun.color.copy(cur.sunCol); sun.intensity = cur.sun; sunFar.color.copy(sun.color); sunFar.intensity = cur.sun; scene.environmentIntensity = cur.env; sky.update(cur, dt, now);
+  shared.time.value += dt; shared.night.value = cur.night; shared.lamps.value = cur.lamps; shared.sunDir.value.copy(cur.dir); painter.sunDir.copy(cur.dir); painter.shafts = cur.shafts;
+  const g = painter.grade.uniforms; g.atmo.value = sky.atmo.texture; g.sunc.value.copy(cur.sunCol).multiplyScalar(cur.sun); g.fog.value.set(cur.fog, cur.fogH, world.height(player.x, player.z), cur.near); g.fogTint.value.copy(cur.fogTint); g.exposure.value = cur.exp; g.glow.value = cur.glow * .35; g.warm.value.copy(cur.warm); g.cool.value.copy(cur.cool); g.sat.value = cur.sat;
+  world.litMat.emissiveIntensity = .05 + cur.lamps * 1.6; cars.activeHead.color.set('#fff0c4').multiplyScalar(.9 + cur.lamps * 3); cars.night = cur.lamps; world.signMat.emissiveIntensity = .02 + cur.lamps * .9; cars.lamp.intensity = cars.active && !cars.active.blind ? cur.lamps * cur.lamps * 60 : 0;
 }
 
 // ---- input -------------------------------------------------------------
@@ -45,7 +43,7 @@ const k = st.keys, moveKeys = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'Ar
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return; if (moveKeys.includes(e.code) && st.mode === 'play') e.preventDefault(); if (e.repeat) return; k[e.code] = true; if (st.mode !== 'play') return;
   if (e.code === 'KeyE' || e.code === 'KeyF') useCar(); if (e.code === 'KeyT') { st.time = (st.time + 1) % TIMES.length; store.set('aa-time', st.time); toast(TIMES[st.time].name); } if (e.code === 'KeyM') { st.map = !st.map; $('map').hidden = !st.map; }
-  if (e.code === 'KeyR') fix(); if (e.code === 'KeyH') { world.unsmash(); goHome(); } if (e.code === 'KeyP') { const u = painter.paint.uniforms.amt; u.value = u.value ? 0 : 1; toast(u.value ? 'Brushwork on' : 'Brushwork off'); } if (e.code === 'KeyQ') { painter.q = painter.q === 1 ? .45 : 1; slow = -20; size(); toast(painter.q === 1 ? 'High quality' : 'Faster, softer picture'); }
+  if (e.code === 'KeyR') fix(); if (e.code === 'KeyH') { world.unsmash(); goHome(); } if (e.code === 'KeyP') { const u = painter.paint.uniforms.amt; u.value = u.value ? 0 : 1; toast(u.value ? 'Painted look' : 'Realistic look'); } if (e.code === 'KeyQ') { painter.q = painter.q === 1 ? .45 : 1; slow = -20; plants.thin(painter.q); size(); toast(painter.q === 1 ? 'High quality' : 'Faster, softer picture'); }
 });
 addEventListener('keyup', e => k[e.code] = false); addEventListener('blur', () => { for (const c in k) k[c] = false; });
 let drag = false; canvas.addEventListener('mousedown', () => { drag = true; st.looked = true; if (st.mode === 'play') canvas.requestPointerLock?.()?.catch?.(() => { }); }); addEventListener('mouseup', () => drag = false);
@@ -70,10 +68,14 @@ function step(dt) {
     const q = world.resolve(player.x + Math.sin(player.yaw) * player.v * dt, player.z + Math.cos(player.yaw) * player.v * dt, .34, cars.around(player.x, player.z)); player.x = q.x; player.z = q.z; edge = q.edge; player.pose(dt, world.floor(q.x, q.z));
   }
   if (play) { traffic.step(dt, player); cars.wreck.step(dt); }
-  if (edge && !st.edge) toast('The fog is too thick to go on.'); st.edge = edge;
+  if (edge && !st.edge) toast('That’s the edge of Andorick Acres.'); st.edge = edge;
   const near = play && !cars.active && cars.nearest(player.x, player.z); const me = cars.active, ruin = (me || near)?.hurt >= 100; $('hint').textContent = ruin ? `R  Fix the ${cars.name(me || near)}` + (me ? ' · E  Get out' : '') : near ? `E  Drive the ${cars.name(near)}` : me && Math.abs(me.v) < 1 ? 'E  Get out' : !st.looked ? 'Click to look around' : ''; $('dash').hidden = !cars.active; camera(dt); light(dt);
-  const y = world.height(player.x, player.z); sun.target.position.set(Math.round(cam.position.x / 4) * 4, y, Math.round(cam.position.z / 4) * 4); sun.position.copy(sun.target.position).addScaledVector(cur.dir, 160); sky.position.copy(cam.position); world.cull(cam.position, cur.far); cars.refresh(cam.position, st.time === 1 ? 170 : 150);
+  aim(sun, 30, NEAR * 2 / 2048); if (!farAt || farAt.distanceTo(cam.position) > 26 || farAt.dir.distanceTo(cur.dir) > .004) { farAt = cam.position.clone(); farAt.dir = cur.dir.clone(); aim(sunFar, 90, FAR * 2 / 2048); sunFar.shadow.needsUpdate = true; }
+  plants.update(cam.position); cars.refresh(cam.position, 260);
 }
+// Centre a shadow map a little ahead of the camera, moving only in whole texels so that edges don't shimmer.
+const fwd = new THREE.Vector3(), ax = new THREE.Vector3(), ay = new THREE.Vector3();
+function aim(l, ahead, texel) { cam.getWorldDirection(fwd); fwd.y = 0; fwd.normalize(); const p = l.target.position.copy(cam.position).addScaledVector(fwd, ahead); p.y = world.height(p.x, p.z); ax.set(0, 1, 0).cross(cur.dir).normalize(); ay.copy(cur.dir).cross(ax); const u = p.dot(ax), v = p.dot(ay); p.addScaledVector(ax, Math.round(u / texel) * texel - u).addScaledVector(ay, Math.round(v / texel) * texel - v); l.position.copy(p).addScaledVector(cur.dir, 300); }
 function camera(dt) {
   const c = cars.active, y = world.height(player.x, player.z); let d, yaw = st.yaw, pitch = st.pitch;
   if (c) { const t = TYPES[c.type]; want.set(c.x, y + t.roof + .15, c.z); d = t.L * 1.05 + st.dist * .55 + Math.min(2.4, Math.abs(c.v) * .06); } else { want.set(player.x - Math.cos(yaw) * .38, player.y + 1.62, player.z + Math.sin(yaw) * .38); d = st.dist; }
@@ -82,7 +84,7 @@ function camera(dt) {
   for (let i = 1; i <= 16; i++) { const t = d * i / 16, x = st.camAt.x + dx * t, Y = st.camAt.y + dy * t, z = st.camAt.z + dz * t; let bad = false; for (const o of obs) if (o.h > Y && World.push(o, x, z, .3)) { bad = true; break; } if (bad) { free = Math.max(.5, d * (i - 1) / 16); break; } } return free > d * .8; };
   let lift = 0; if (!reach(pitch) && c) for (const p of [.45, .75, 1.05]) if (p > pitch && reach(p)) { lift = p - pitch; break; } // look over a house behind the car
   st.lift = damp(st.lift || 0, lift, 4, dt); reach(pitch + st.lift);
-  st.d = free < st.d ? free : damp(st.d, free, 4, dt); cam.position.set(st.camAt.x + dx * st.d, st.camAt.y + dy * st.d, st.camAt.z + dz * st.d); cam.position.y = Math.max(cam.position.y, world.height(cam.position.x, cam.position.z) + .35); cam.lookAt(st.camAt); if (st.shake > .004) { const q = st.shake, w = performance.now() / 1000; cam.position.y += Math.sin(w * 71) * q * .5; cam.rotateZ(Math.sin(w * 53) * q * .09); cam.rotateX(Math.sin(w * 61) * q * .06); st.shake *= Math.exp(-6 * dt); } const fov = 55 + (c ? clamp(Math.abs(c.v) * .36, 0, 19) : 0); if (Math.abs(cam.fov - fov) > .05) { cam.fov = damp(cam.fov, fov, 5, dt); cam.updateProjectionMatrix(); }
+  st.d = free < st.d ? free : damp(st.d, free, 4, dt); cam.position.set(st.camAt.x + dx * st.d, st.camAt.y + dy * st.d, st.camAt.z + dz * st.d); cam.position.y = Math.max(cam.position.y, world.height(cam.position.x, cam.position.z) + .35); cam.lookAt(st.camAt); if (st.shake > .004) { const q = st.shake, w = performance.now() / 1000; cam.position.y += Math.sin(w * 71) * q * .5; cam.rotateZ(Math.sin(w * 53) * q * .09); cam.rotateX(Math.sin(w * 61) * q * .06); st.shake *= Math.exp(-6 * dt); } const fov = 50 + (c ? clamp(Math.abs(c.v) * .36, 0, 19) : 0); if (Math.abs(cam.fov - fov) > .05) { cam.fov = damp(cam.fov, fov, 5, dt); cam.updateProjectionMatrix(); }
 }
 // ---- little map ----------------------------------------------------------
 function drawMapImage(paving) { const s = 1.2, c = document.createElement('canvas'); c.width = (world.x1 - world.x0) * s; c.height = (world.z1 - world.z0) * s; const g = c.getContext('2d'), X = x => (x - world.x0) * s, Z = z => (z - world.z0) * s; g.fillStyle = '#c9bb94'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = 'rgba(76,96,66,.28)'; for (const [x, z, r] of world.d.trees) { g.beginPath(); g.arc(X(x), Z(z), r * s, 0, 7); g.fill(); } { const im = document.createElement('canvas'), w = im.width = c.width | 0, h = im.height = c.height | 0, q = im.getContext('2d'); q.drawImage(paving, 0, 0, w, h); const d = q.getImageData(0, 0, w, h), p = d.data; for (let i = 0; i < p.length; i += 4) { const r = p[i] > 120, k = p[i + 1] > 120 || p[i + 2] > 120; p[i + 3] = r ? 255 : k ? 150 : 0; p[i] = r ? 91 : 150; p[i + 1] = r ? 74 : 132; p[i + 2] = r ? 58 : 104; } q.putImageData(d, 0, 0); g.drawImage(im, 0, 0, c.width, c.height); } for (const b of world.d.buildings) { g.fillStyle = b.home ? '#b03a26' : '#8d7657'; for (const [x, z, w, d] of b.r) { g.save(); g.translate(X(x), Z(z)); g.rotate(b.t); g.fillRect(-w / 2 * s, -d / 2 * s, w * s, d * s); g.restore(); } } mapImg = c; }
@@ -90,8 +92,9 @@ function drawMap() { if (!st.map || st.mode !== 'play') return; const c = $('map
 
 function size() { painter.resize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); } addEventListener('resize', size);
 let frame = 0, slow = 0; function render() { renderer.info.reset(); renderer.shadowMap.needsUpdate = frame++ % 2 === 0; painter.render(scene, cam); drawMap(); }
-let last = 0; function loop(t) { requestAnimationFrame(loop); let dt = Math.min(.1, (t - last) / 1000 || 0); last = t; if (dt > .034) { const n = Math.ceil(dt / .025); for (let i = 0; i < n; i++) step(dt / n); } else step(dt); render(); slow = Math.min(5, slow + (dt > .036 ? dt : slow > 0 ? -dt : 0)); if (slow > 4 && painter.q > .45 && document.hasFocus()) { painter.q = Math.max(.45, painter.q * .7); slow = 0; size(); } }
+let last = 0, pace = .016, tried = 0; function loop(t) { requestAnimationFrame(loop); let dt = Math.min(.1, (t - last) / 1000 || 0); last = t; if (dt > .034) { const n = Math.ceil(dt / .025); for (let i = 0; i < n; i++) step(dt / n); } else step(dt); render(); pace += (dt - pace) * .04; slow = Math.min(5, slow + (dt > .024 ? dt : slow > 0 ? -dt * .5 : 0));
+  if (slow > 2.5 && painter.q > .45 && document.hasFocus()) { const stuck = tried && pace > tried * .9; tried = pace; painter.q = stuck ? 1 : Math.max(.45, painter.q * .75); plants.thin(painter.q); slow = stuck ? -1e9 : 0; size(); } } // a browser that is capped at 30 frames gains nothing from a softer picture
 try {
-  const [data, ground, paving, color] = await Promise.all([fetch('data/world.json').then(r => { if (!r.ok) throw Error('map ' + r.status); return r.json(); }), ...['ground.jpg', 'paving.png', 'paving-color.jpg'].map(f => new THREE.TextureLoader().loadAsync('assets/' + f))]);
-  ground.colorSpace = color.colorSpace = THREE.SRGBColorSpace; ground.anisotropy = paving.anisotropy = 8; world = new World(data, { ground, paving, color }, scene); cars = new Cars(world, scene); traffic = new Traffic(world, cars); player = new Player(scene); player.dress(); drawMapImage(paving.image); goHome(); size(); st.mode = 'play'; document.body.className = 'play'; toast('Andorick Acres'); requestAnimationFrame(loop); window.game = { st, world, cars, traffic, player, cam, step, render, renderer, useCar, goHome, painter };
+  const [, leaves, body, data, ground, paving, color] = await Promise.all([loadMaterials(renderer), new THREE.TextureLoader().loadAsync('assets/tex/leaves.webp'), Player.load(), fetch('data/world.json').then(r => { if (!r.ok) throw Error('map ' + r.status); return r.json(); }), ...['ground.jpg', 'paving.png', 'paving-color.jpg'].map(f => new THREE.TextureLoader().loadAsync('assets/' + f))]);
+  ground.colorSpace = color.colorSpace = THREE.SRGBColorSpace; ground.anisotropy = 2; paving.anisotropy = 6; for (const t of [ground, color]) t.flipY = true; world = new World(data, { ground, paving, color }, scene); plants = new Plants(world, renderer, leaves); cars = new Cars(world, scene); traffic = new Traffic(world, cars); player = new Player(scene); player.dress(body); drawMapImage(paving.image); goHome(); size(); light(0, true); st.mode = 'play'; document.body.className = 'play'; toast('Andorick Acres'); requestAnimationFrame(loop); window.game = { st, world, cars, traffic, player, cam, step, render, renderer, useCar, goHome, painter, plants, sun, sunFar, aimAll() { aim(sun, 30, NEAR * 2 / 2048); aim(sunFar, 90, FAR * 2 / 2048); sunFar.shadow.needsUpdate = true; } };
 } catch (e) { console.error(e); $('load').textContent = 'The town failed to load. Refresh to try again.'; }

@@ -1,28 +1,26 @@
 import * as THREE from 'three';
-import { toon } from './util.js';
-const ME = { skin: '#e6b898', beard: '#5a3a24', shirt: '#1d1e21', jeans: '#3d5674' };
+import { pbr } from './mat.js';
+import { clamp, damp, lerp } from './util.js';
+// The player: one skinned body with 13 joints, moved by a simple walk and run cycle.
+const JOINTS = [['pelvis', -1, 0, .93, 0], ['chest', 0, 0, 1.02, 0], ['head', 1, 0, 1.53, -.015], ['armL', 1, -.222, 1.406, -.012], ['armR', 1, .222, 1.406, -.012], ['foreL', 3, -.306, 1.134, -.018], ['foreR', 4, .306, 1.134, -.018], ['legL', 0, -.10, .918, 0], ['legR', 0, .10, .918, 0], ['shinL', 7, -.112, .498, .012], ['shinR', 8, .112, .498, .012], ['footL', 9, -.118, .083, -.022], ['footR', 10, .118, .083, -.022]];
 
 export class Player {
-  constructor(scene) { this.g = new THREE.Group(); scene.add(this.g); this.x = this.z = this.y = this.yaw = this.v = this.phase = 0; }
-  dress() {
-    const C = c => toon({ color: c }), skin = C(ME.skin), hair = C(ME.beard), top = C(ME.shirt), pants = C(ME.jeans), dark = C('#2a211c'), eye = C('#191a1c');
-    const wide = 1.2, root = this.root = new THREE.Group(); this.g.add(root);
-    const add = (p, geo, mat, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.scale.set(sx, sy, sz); m.castShadow = true; m.receiveShadow = true; p.add(m); return m; };
-    const cap = (r, l) => new THREE.CapsuleGeometry(r, l, 4, 10), sph = (r, ...a) => new THREE.SphereGeometry(r, 16, 12, ...a), box = (a, b, c) => new THREE.BoxGeometry(a, b, c), piv = (p, x, y, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); p.add(g); return g; };
-    const body = this.body = piv(root, 0, .88); add(body, cap(.17, .3), top, 0, .32, 0, 1.12 * wide, 1, .8 * wide); add(body, cap(.15, .06), pants, 0, .02, 0, 1.1 * wide, 1, .85 * wide); add(body, box(.35 * wide, .045, .25 * wide), dark, 0, .11);
-    const limb = (p, x, y, r, a, b, m1, m2) => { const u = piv(p, x, y); add(u, cap(r, a - r), m1, 0, -a / 2); const l = piv(u, 0, -a); add(l, cap(r * .85, b - r), m2, 0, -b / 2); return [u, l]; };
-    this.legs = [-1, 1].map(s => { const [u, l] = limb(root, s * .095 * wide, .88, .078 * wide, .4, .4, pants, pants); add(l, box(.105, .09, .26), dark, 0, -.435, .045); return [u, l]; });
-    this.arms = [-1, 1].map(s => { const [u, l] = limb(body, s * .228 * wide, .53, .058 * wide, .27, .25, top, skin); u.rotation.z = s * .1; add(l, sph(.055), skin, 0, -.29); return [u, l]; });
-    this.arms.forEach(([u]) => add(u, cap(.066 * wide, .12), top, 0, -.1)); // short sleeves
-    const hd = this.head = piv(body, 0, .62); add(hd, cap(.055, .08), skin, 0, 0); add(hd, sph(.125), skin, 0, .17, 0, .92, 1.1, 1);
-    add(hd, sph(.025), skin, 0, .155, .13); for (const s of [-1, 1]) { add(hd, sph(.017), eye, s * .045, .185, .113); add(hd, sph(.028), skin, s * .115, .165, 0); add(hd, box(.045, .01, .015), hair, s * .045, .222, .112); }
-    // full beard: jaw, chin, moustache and sideburns
-    add(hd, sph(.108), hair, 0, .098, .026, 1, .68, .98); add(hd, sph(.05), hair, 0, .05, .085, 1.15, .8, .8); add(hd, box(.085, .02, .022), hair, 0, .126, .121); add(hd, box(.045, .01, .012), dark, 0, .108, .134);
-    for (const s of [-1, 1]) add(hd, box(.018, .075, .05), hair, s * .108, .15, .035);
+  constructor(scene) { this.g = new THREE.Group(); scene.add(this.g); this.x = this.z = this.y = this.yaw = this.v = this.phase = this.run = this.go = 0; }
+  static load() { return fetch('assets/me.bin').then(r => { if (!r.ok) throw Error('me.bin ' + r.status); return r.arrayBuffer(); }); }
+  dress(buf) {
+    const [nv, ni] = new Uint32Array(buf, 0, 2); let o = 8; const take = (T, n) => { const a = new T(buf, o, n); o += Math.ceil(n * T.BYTES_PER_ELEMENT / 4) * 4; return a; }, g = new THREE.BufferGeometry(), N = nv * 3;
+    g.setIndex(new THREE.BufferAttribute(take(nv > 65535 ? Uint32Array : Uint16Array, ni), 1)); g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(take(Int16Array, N), v => v / 16000), 3)); g.setAttribute('tuv', new THREE.BufferAttribute(Float32Array.from(take(Int16Array, nv * 2), v => v / 2000), 2)); g.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(take(Int8Array, N), v => v / 127), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(take(Uint8Array, N), v => (v /= 255) < .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4), 3)); g.setAttribute('mt', new THREE.BufferAttribute(take(Uint8Array, nv), 1)); const b = take(Uint8Array, nv * 2), w = take(Uint8Array, nv), si = new Uint8Array(nv * 4), sw = new Float32Array(nv * 4); for (let i = 0; i < nv; i++) { si[i * 4] = b[i * 2]; si[i * 4 + 1] = b[i * 2 + 1]; sw[i * 4] = w[i] / 255; sw[i * 4 + 1] = 1 - w[i] / 255; } g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+    const bones = JOINTS.map(() => new THREE.Bone()); this.j = {}; JOINTS.forEach(([n, p, x, y, z], i) => { const q = JOINTS[p] || [0, 0, 0, 0, 0]; bones[i].position.set(x - q[2], y - q[3], z - q[4]); if (p >= 0) bones[p].add(bones[i]); this.j[n] = bones[i]; });
+    const m = this.mesh = new THREE.SkinnedMesh(g, pbr({ vertexColors: true })); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.add(bones[0]); this.g.add(m); m.updateMatrixWorld(true); m.bind(new THREE.Skeleton(bones));
   }
   pose(dt, y) {
-    this.phase += this.v * dt * (this.v > 4 ? 1.75 : 2.35); const run = Math.min(1, this.v / 7), a = Math.min(1, this.v / 2.4) * (.5 + run * .4), s = Math.sin(this.phase), t = performance.now() / 1000;
-    [1, -1].forEach((k, i) => { this.legs[i][0].rotation.x = -s * k * a; this.legs[i][1].rotation.x = Math.max(0, Math.cos(this.phase) * k) * a * 1.5 + .04; this.arms[i][0].rotation.x = s * k * a * .85; this.arms[i][1].rotation.x = -.15 - run * 1.1; });
-    this.body.rotation.x = run * .16; this.body.position.y = .88 + Math.abs(Math.cos(this.phase)) * .035 * a + Math.sin(t * 1.8) * .004; this.head.rotation.x = -run * .1; this.y = y; this.g.position.set(this.x, y, this.z); this.g.rotation.y = this.yaw;
+    const J = this.j, t = performance.now() / 1000, go = this.go = damp(this.go, clamp(this.v / 1.6, 0, 1), 10, dt), run = this.run = damp(this.run, clamp((this.v - 2.2) / 3.4, 0, 1), 7, dt); this.phase += this.v * dt * lerp(4.0, 2.55, run) * .9; let low = 1e9; const f = this.phase, A = go * lerp(.42, .78, run), breathe = Math.sin(t * 1.7);
+    for (const [s, S, k] of [['L', -1, 1], ['R', 1, -1]]) { // k: the legs are half a step apart
+      const p = Math.sin(f) * k, c = Math.cos(f) * k, hip = -p * A - run * go * .16, knee = .05 + go * (Math.max(0, c) ** 1.4 * lerp(.95, 1.65, run) + Math.max(0, -c) * lerp(.10, .38, run)), leg = J['leg' + s], sh = J['shin' + s], ft = J['foot' + s];
+      leg.rotation.set(hip - knee * .30 * go, 0, S * .012); sh.rotation.x = knee; const flat = -(leg.rotation.x + knee); ft.rotation.x = clamp(flat * (c > 0 ? .45 : .85) + Math.max(0, -p) * go * .30, -.6, .8); low = Math.min(low, 0 - (.42 * Math.cos(leg.rotation.x) + .415 * Math.cos(leg.rotation.x + knee)));
+      J['arm' + s].rotation.set(p * go * lerp(.36, .75, run) + run * .12, 0, -S * (.135 - run * .06 - breathe * .006)); J['fore' + s].rotation.set(-.16 - go * lerp(.14, 1.30, run) - Math.max(0, -p) * go * .25, 0, -S * run * .25); }
+    J.pelvis.position.y = .93 + (-.835 - low) - .002; J.pelvis.rotation.set(run * go * .06, -Math.sin(f) * go * .10, Math.cos(f) * go * .025); J.chest.rotation.set(run * go * .13 + go * .02 + breathe * .006, Math.sin(f) * go * lerp(.17, .28, run), -Math.cos(f) * go * .03); J.head.rotation.set(-run * go * .14 - go * .02, -Math.sin(f) * go * .08 + Math.sin(t * .37) * .10 * (1 - go), 0);
+    y = this.y = Math.abs(y - this.y) > 1.2 || !dt ? y : y + (this.y - y) * Math.exp(-16 * dt); this.g.position.set(this.x, y + run * go * .05 * Math.abs(Math.sin(f)), this.z); this.g.rotation.y = this.yaw;
   }
 }

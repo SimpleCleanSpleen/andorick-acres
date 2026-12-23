@@ -1,34 +1,38 @@
 import * as THREE from 'three';
-import { rng, clamp, toon } from './util.js';
+import { rng, clamp, toon, weld, smooth } from './util.js';
 import { World } from './world.js';
 
-const KEYS = ['paint', 'trim', 'head', 'tail'], GLASS = new THREE.Color('#25363d'), MASS = [1, 1.25, 1.35, 1.25, .8], MAX_BODIES = 22;
-const hash = (x, y, z) => { const v = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return v - Math.floor(v); };
+const KEYS = ['paint', 'trim', 'head', 'tail'], GLASS = new THREE.Color('#25363d'), MASS = [1, 1.25, 1.35, 1.25, .8, 1.1], MAX_BODIES = 22;
 
 // Splits big panels into small ones so that they can crumple.
-function dense(g, max = .4) {
-  const P = g.attributes.position.array, C = g.attributes.color.array, p = [], c = [];
-  const cut = (a, b, d, col) => {
-    const L = (u, v) => (u[0] - v[0]) ** 2 + (u[1] - v[1]) ** 2 + (u[2] - v[2]) ** 2, l = [L(a, b), L(b, d), L(d, a)], m = Math.max(...l);
-    if (m < max * max) { p.push(...a, ...b, ...d); c.push(...col, ...col, ...col); return; }
-    const mid = (u, v) => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2];
-    if (m === l[0]) { const q = mid(a, b); cut(a, q, d, col); cut(q, b, d, col); } else if (m === l[1]) { const q = mid(b, d); cut(a, b, q, col); cut(a, q, d, col); } else { const q = mid(d, a); cut(a, b, q, col); cut(q, b, d, col); }
-  };
-  for (let i = 0; i < P.length; i += 9) cut([P[i], P[i + 1], P[i + 2]], [P[i + 3], P[i + 4], P[i + 5]], [P[i + 6], P[i + 7], P[i + 8]], [C[i], C[i + 1], C[i + 2]]);
-  const o = new THREE.BufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); o.computeVertexNormals(); return o;
+function dense(g, crease, max = .3) {
+  const A = g.attributes, P = A.position.array, C = A.color.array, T = A.tuv.array, K = A.mt.array, p = [], c = [], t = [], m = [];
+  const cut = (a, b, d, i) => { // corners are [x, y, z, u, v]
+    const L = (u, v) => (u[0] - v[0]) ** 2 + (u[1] - v[1]) ** 2 + (u[2] - v[2]) ** 2, l = [L(a, b), L(b, d), L(d, a)], w = Math.max(...l);
+    if (w < (C[i * 3] === GLASS.r && C[i * 3 + 2] === GLASS.b || Math.abs(C[i * 3] - GLASS.r) + Math.abs(C[i * 3 + 2] - GLASS.b) < .004 ? .012 : max * max)) { for (const q of [a, b, d]) { p.push(q[0], q[1], q[2]); t.push(q[3], q[4]); c.push(C[i * 3], C[i * 3 + 1], C[i * 3 + 2]); m.push(K[i]); } return; }
+    const mid = (u, v) => u.map((n, k) => (n + v[k]) / 2);
+    if (w === l[0]) { const q = mid(a, b); cut(a, q, d, i); cut(q, b, d, i); } else if (w === l[1]) { const q = mid(b, d); cut(a, b, q, i); cut(a, q, d, i); } else { const q = mid(d, a); cut(a, b, q, i); cut(q, b, d, i); }
+  }, at = i => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2], T[i * 2], T[i * 2 + 1]];
+  for (let i = 0; i < P.length / 3; i += 3) cut(at(i), at(i + 1), at(i + 2), i);
+  const o = new THREE.BufferGeometry(), F = (n, a, k) => o.setAttribute(n, new THREE.Float32BufferAttribute(a, k)); F('position', p, 3); F('color', c, 3); F('tuv', t, 2); o.setAttribute('mt', new THREE.BufferAttribute(new Uint8Array(m), 1)); o.userData.weld = weld(o, crease); return smooth(o);
 }
 
+// Smooth creases: neighbouring points move together, so that metal folds and never tears.
+const lattice = (x, y, z) => { const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z), e = t => t * t * (3 - 2 * t), u = e(x - i), v = e(y - j), w = e(z - k), m = (a, b, t) => a + (b - a) * t, h = (a, b, c) => { let n = Math.imul(i + a, 374761393) ^ Math.imul(j + b, 668265263) ^ Math.imul(k + c, 2147483647); n = Math.imul(n ^ n >>> 13, 1274126177); return ((n ^ n >>> 16) >>> 0) / 4294967296; }; return m(m(m(h(0, 0, 0), h(1, 0, 0), u), m(h(0, 1, 0), h(1, 1, 0), u), v), m(m(h(0, 0, 1), h(1, 0, 1), u), m(h(0, 1, 1), h(1, 1, 1), u), v), w); };
+const folds = (x, y, z) => { const a = lattice(x * 5.5, y * 6.5, z * 5.5), b = lattice(x * 12 + 7, y * 14, z * 12); return a * .62 + (1 - Math.abs(b * 2 - 1)) * .38; };
 // Crash damage: crumpled panels, broken glass and lights, cars knocked around, smoke and flying bits.
+// Soft-edged smoke: each puff fades out towards its rim.
+const smoke = () => { const m = new THREE.MeshLambertMaterial({ transparent: true, opacity: .42, depthWrite: false }); m.onBeforeCompile = q => { q.fragmentShader = q.fragmentShader.replace('#include <opaque_fragment>', 'diffuseColor.a*=pow(abs(dot(normalize(vNormal),normalize(vViewPosition))),2.4);\n#include <opaque_fragment>'); }; return m; };
 export class Wrecks {
   constructor(world, scene, cars, TYPES) {
     this.w = world; this.scene = scene; this.cars = cars; this.T = TYPES; this.R = rng(9); this.fine = []; this.loose = new Set(); this.bodies = new Set();
     const pool = (g, mat, n) => { const m = new THREE.InstancedMesh(g, mat, n); m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); for (let i = 0; i < n; i++) { m.setMatrixAt(i, ZERO); m.setColorAt(i, GLASS); } scene.add(m); return { m, n, i: 0, live: Array(n).fill(null) }; };
-    this.bits = pool(new THREE.BoxGeometry(1, 1, 1), toon(), 170); this.puffs = pool(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ transparent: true, opacity: .34, depthWrite: false }), 110);
-    this.offHead = new THREE.MeshBasicMaterial({ color: '#cfc9b4', side: 2 }); this.offTail = new THREE.MeshBasicMaterial({ color: '#7a1f1a', side: 2 });
+    this.bits = pool(new THREE.BoxGeometry(1, 1, 1), toon(), 170); this.puffs = pool(new THREE.SphereGeometry(1, 18, 12), smoke(), 110);
+    this.offHead = cars.lens(); this.offHead.color.set('#d5d8d6'); this.offTail = cars.lens(); this.offTail.color.set('#8a1512');
   }
   // ---- crumpling
   soften(c) { // give this car its own panels
-    if (c.g) return; const m = this.cars.models[c.type], f = this.fine[c.type] ||= Object.fromEntries(KEYS.map(k => [k, dense(m[k])])); c.g = {}; for (const k of KEYS) { c.g[k] = f[k].clone(); c.g[k].userData.base = f[k].attributes.position.array; }
+    if (c.g) return; const m = this.cars.models[c.type], f = this.fine[c.type] ||= Object.fromEntries(KEYS.map(k => [k, dense(m[k], 40)])); c.g = {}; for (const k of KEYS) { c.g[k] = f[k].clone(); c.g[k].userData.base = f[k].attributes.position.array; }
     if (c === this.cars.active) KEYS.forEach((k, i) => this.cars.group.children[i].geometry = c.g[k]); else this.stand(c);
   }
   stand(c) { // a damaged car leaves the shared instances and is drawn by itself
@@ -47,10 +51,10 @@ export class Wrecks {
     const rad = .95 + depth * 1.5, squash = wide ? .5 : 1;
     for (const key of KEYS) { const g = c.g[key], P = g.attributes.position, a = P.array, C = g.attributes.color, base = g.userData.base; let moved = false;
       for (let i = 0; i < a.length; i += 3) { const x = a[i] - lx, z = a[i + 2] - lz, along = x * ax + z * az, side = (x * az - z * ax) * squash, y = (a[i + 1] - .65) * .75, d = Math.sqrt(along * along + side * side + y * y); if (d > rad) continue;
-        const f = (1 - d / rad), w = f * (2 - f), h1 = hash(base[i], base[i + 1], base[i + 2]), h2 = hash(base[i + 2], base[i], base[i + 1]), D = depth * w * (.6 + .8 * h1), lift = depth * w * (h2 - .42) * .55; let X = a[i] + ax * D + (h2 - .5) * depth * w * .3, Y = a[i + 1] + lift, Z = a[i + 2] + az * D + (h1 - .5) * depth * w * .3;
+        const f = (1 - d / rad), w = f * (2 - f), h1 = folds(base[i], base[i + 1], base[i + 2]), h2 = folds(base[i + 2] + 9, base[i] + 5, base[i + 1]), D = depth * w * (.6 + .8 * h1), lift = depth * w * (h2 - .38) * .75; let X = a[i] + ax * D + (h2 - .5) * depth * w * .55, Y = a[i + 1] + lift, Z = a[i + 2] + az * D + (h1 - .5) * depth * w * .55;
         const ox = X - base[i], oy = Y - base[i + 1], oz = Z - base[i + 2], q = Math.hypot(ox, oy, oz), m = q > 1 ? 1 / q : 1; a[i] = base[i] + ox * m; a[i + 1] = Math.max(.12, base[i + 1] + oy * m); a[i + 2] = base[i + 2] + oz * m; moved = true; }
-      if (key === 'trim' && depth > .16) for (let i = 0; i < C.count; i += 3) if (Math.abs(C.getX(i) - GLASS.r) < .01 && Math.abs(C.getZ(i) - GLASS.b) < .01 && Math.hypot(a[i * 3] - lx, a[i * 3 + 2] - lz) < rad + depth * 2.2) { const r = this.R(), v = r < .2 ? .45 : r < .4 ? .16 : .012; for (let j = 0; j < 3; j++) C.setXYZ(i + j, v, v * 1.1, v * 1.12); C.needsUpdate = true; }
-      if (moved) { P.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere(); } }
+      if (key === 'trim' && depth > .16) for (let i = 0; i < C.count; i += 3) if (Math.abs(C.getX(i) - GLASS.r) < .01 && Math.abs(C.getZ(i) - GLASS.b) < .01 && Math.hypot(a[i * 3] - lx, a[i * 3 + 2] - lz) < rad + depth * 2.2) { const r = folds(a[i * 3] * 1.6 + 3, a[i * 3 + 1] * 1.6, a[i * 3 + 2] * 1.6), v = r < .40 ? .008 : .13 + .13 * this.R(), M = g.attributes.mt; for (let j = 0; j < 3; j++) { C.setXYZ(i + j, v, v * 1.06, v * 1.07); M.array[i + j] = v > .05 ? 16 : 19; } C.needsUpdate = M.needsUpdate = true; }
+      if (moved) { P.needsUpdate = true; smooth(g); g.computeBoundingSphere(); } }
     if (depth > .12 && Math.abs(lz) > T.L * .32) { const g = c.g[lz > 0 ? 'head' : 'tail']; if (g.drawRange.count) { g.setDrawRange(0, 0); this.burst(px, pz, T.belt * .7, 8, ['#e8e4d2', lz > 0 ? '#cfd8da' : '#a8261f'], .05, 3); } if (lz > 0) c.blind = true; }
   }
   // A blow of `speed` metres a second at (px,pz).
@@ -86,7 +90,7 @@ export class Wrecks {
   slide(c, dt) {
     const t = this.T[c.type], v = Math.hypot(c.vx, c.vz); if (v < .25 && Math.abs(c.vr) < .15) { c.vx = c.vz = c.vr = 0; this.loose.delete(c); return false; }
     const S0 = Math.sin(c.yaw), K0 = Math.cos(c.yaw), sideways = v ? Math.abs(c.vx * K0 - c.vz * S0) / v : 0, k = Math.max(0, 1 - (4 + 5 * sideways) * dt / (v || 1)); c.vx *= k; c.vz *= k; c.vr *= Math.exp(-2.6 * dt);
-    if (this.plough(c, c.x, c.z, c.yaw, v) < 1) { c.vx *= .92; c.vz *= .92; }
+    if (this.plough(c, c.x + c.vx * dt, c.z + c.vz * dt, c.yaw, v) < 1) { c.vx *= .92; c.vz *= .92; }
     c.yaw += c.vr * dt; let x = c.x + c.vx * dt, z = c.z + c.vz * dt; const S = Math.sin(c.yaw), K = Math.cos(c.yaw), others = this.cars.around(x, z, c);
     for (const o of [t.L / 2 - t.W / 2, 0, -t.L / 2 + t.W / 2]) { const px = x + S * o, pz = z + K * o, q = this.w.resolve(px, pz, t.W / 2, others); if (!q.hit) continue; x += q.x - px; z += q.z - pz; const h = q.what?.car, into = -((c.vx - (h?.vx || 0)) * q.nx + (c.vz - (h?.vz || 0)) * q.nz); if (into <= 0) continue; const X = q.x - q.nx * t.W / 2, Z = q.z - q.nz * t.W / 2;
       if (h) { const j = 1.2 * into / (1 / MASS[c.type] + 1 / MASS[h.type]); c.vx += q.nx * j / MASS[c.type]; c.vz += q.nz * j / MASS[c.type]; if (into > 1) this.shove(h, -q.nx * j / MASS[h.type], -q.nz * j / MASS[h.type], X, Z, into * .8); } else { c.vx += q.nx * into * 1.25; c.vz += q.nz * into * 1.25; c.vr = clamp(c.vr + (K * q.nx - S * q.nz) * o * into * .1, -5, 5); }

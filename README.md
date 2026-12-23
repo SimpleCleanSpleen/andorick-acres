@@ -1,16 +1,17 @@
 # Andorick Acres
 
-A small, painterly neighborhood to wander and drive around in the browser. Step off the porch, and take any parked car for a drive.
+A real neighborhood, rebuilt to walk and drive around in the browser. Step off the porch, and take any parked car for a drive.
 
 - 1,500 buildings with measured roof shapes and heights, trees where trees really stand, real hills
-- Surveyed streets, sidewalks, driveways, fences, decks, pools, street lights and signs
+- Surveyed streets, sidewalks, driveways, fences (picket, privacy, vinyl, rail and chain-link), decks, pools, street lights and signs
 - The home and the local shops modelled by hand: burgers, gas, groceries, pharmacy, bank and post office
 - Cars that crumple, lose their lights and bumpers, smoke and finally give out; fences, signs and mailboxes that break
 - Every car can reach 120 mph
 - Traffic that keeps right, stops at stop signs and goes around you
-- 5 kinds of car (sedan, SUV, pickup, minivan, hatchback) in 20 colors each
+- 6 kinds of car (sedan, SUV, pickup, minivan, hatchback, station wagon) in 20 colors each
 - Dusk, night, morning fog and afternoon
-- An oil-paint filter applied to every frame
+- Realistic light and materials: soft sun shadows, sun rays, reflections, bump-mapped brick, siding, shingles and asphalt, leafy trees and grass blades
+- An optional oil-paint look (press P)
 
 ## Controls
 
@@ -24,7 +25,7 @@ A small, painterly neighborhood to wander and drive around in the browser. Step 
 | R | Fix the car |
 | T | Change time of day |
 | H | Go home |
-| M / P / Q | Map / brushwork / picture quality |
+| M / P / Q | Map / painted look / picture quality |
 
 It needs a keyboard and mouse.
 
