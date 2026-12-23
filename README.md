@@ -1,8 +1,8 @@
 # Andorick Acres
 
-A small, painterly neighborhood to wander and drive around in the browser. Make a character, step off the porch, and take any parked car for a drive.
+A small, painterly neighborhood to wander and drive around in the browser. Step off the porch, and take any parked car for a drive.
 
-- 330 houses and buildings, more than 10,000 trees, real hills
+- 330 buildings with measured roof shapes and heights, 11,000+ trees where trees really stand, real hills
 - 5 kinds of car (sedan, SUV, pickup, minivan, hatchback) in 20 colors each
 - Dusk, night, morning fog and afternoon
 - An oil-paint filter applied to every frame
@@ -18,7 +18,6 @@ A small, painterly neighborhood to wander and drive around in the browser. Make 
 | Space | Handbrake |
 | T | Change time of day |
 | H | Go home |
-| C | Edit character |
 | M / P / Q | Map / brushwork / picture quality |
 
 It needs a keyboard and mouse.
@@ -36,7 +35,8 @@ Then open http://localhost:8000.
 ## Credits
 
 - Layout data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). `data/world.json` is derived from it and is available under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
-- Ground colors and elevation are derived from public-domain USGS data.
+- Ground colors, elevation, roof shapes and trees are derived from public-domain USGS imagery and lidar.
+- Building age and style come from state open property assessment data.
 - Rendering uses [three.js](https://threejs.org) (MIT, see `vendor/THREE-LICENSE.txt`).
 
-House styles, colors and details are invented and don't describe anyone's real home.
+Siding colors, doors and windows are mostly invented.

@@ -84,7 +84,7 @@ export class World {
     for (let pass = 0; pass < 2; pass++) for (const o of [...this.nearby(x, z), ...extra]) {
       const p = World.push(o, x, z, r); if (p) { x += p[0] * p[2]; z += p[1] * p[2]; nx = p[0]; nz = p[1]; hit = true; }
     }
-    const e = 10, X = clamp(x, this.x0 + e, this.x1 - e), Z = clamp(z, this.z0 + e, this.z1 - e), edge = X !== x || Z !== z;
+    const e = 45, X = clamp(x, this.x0 + e, this.x1 - e), Z = clamp(z, this.z0 + e, this.z1 - e), edge = X !== x || Z !== z;
     if (edge) { nx = Math.sign(X - x); nz = Math.sign(Z - z); }
     return { x: X, z: Z, nx, nz, hit: hit || edge, edge };
   }
@@ -111,91 +111,90 @@ export class World {
     this.litMat = new THREE.MeshBasicMaterial({ color: '#ffb861', side: THREE.DoubleSide });
     for (const c of chunks.values()) for (const [M, mat, sh] of [[c.solid, solid, true], [c.dark, dark, false], [c.lit, this.litMat, false]]) { if (!M.p.length) continue; const m = new THREE.Mesh(M.geometry(), mat); m.castShadow = m.receiveShadow = sh; this.scene.add(m); }
   }
+  // Footprint, roof shape, eave and ridge heights are measured; `b.s` is the recorded style and `b.y` the decade built.
   building(b, R, M) {
-    const pick = a => a[R() * a.length | 0], S = M.solid;
-    const [cx, cz, w0, d0] = b.r[0], cu = Math.cos(b.t), su = Math.sin(b.t);
-    // choose which side of the footprint is the front: the one that faces its street
-    const tx = b.f[0] - cx, tz = b.f[1] - cz; let best = -1e9, front;
-    for (const [nx, nz, long] of [[cu, su, d0 >= w0], [-cu, -su, d0 >= w0], [-su, cu, w0 >= d0], [su, -cu, w0 >= d0]]) { const s = (nx * tx + nz * tz) * (long ? 1.25 : 1); if (s > best) { best = s; front = [nx, nz]; } }
-    const yaw = Math.atan2(front[0], front[1]), c = Math.cos(yaw), s = Math.sin(yaw), onU = Math.abs(front[0] * cu + front[1] * su) > .7;
-    const parts = b.r.map(([x, z, w, d]) => { const dx = x - cx, dz = z - cz; return { x: dx * c - dz * s, z: dx * s + dz * c, w: onU ? d : w, d: onU ? w : d, wx: x, wz: z }; });
-    const main = parts[0], toW = (x, z) => [cx + x * c + z * s, cz - x * s + z * c];
-    let lo = 1e9; for (const p of parts) for (const i of [-1, 1]) for (const j of [-1, 1]) { const [x, z] = toW(p.x + i * p.w / 2, p.z + j * p.d / 2); lo = Math.min(lo, this.height(x, z)); }
-    const [fx, fz] = toW(0, main.d / 2 + 1), base = Math.max(this.height(cx, cz), this.height(fx, fz), lo) + .22, sink = lo - base - .6;
-    S.at(cx, base, cz, yaw); M.dark.at(cx, base, cz, yaw); M.lit.at(cx, base, cz, yaw);
-    const roof = new THREE.Color().setRGB(...b.c.map(v => clamp(v * .92 + 4, 40, 190) / 255), THREE.SRGBColorSpace);
-    const white = '#d9d3c0', found = '#77716a';
-    const sidings = ['#cbbf9f', '#d3cdbb', '#8f9c86', '#7f909b', '#b39d7b', '#c9ad74', '#99938a', '#8a5145', '#6c7f80', '#a8a78f', '#b5654c', '#e0d8c3', '#75645a'];
-    let wall = pick(sidings), door = pick(['#7d2f28', '#23454a', '#3c2c24', '#d0a03f', '#2f4a35', '#ded6c2']);
-    const solidPart = (p, h) => this.addObstacle({ x: p.wx, z: p.wz, hx: p.w / 2, hz: p.d / 2, yaw, h: base + h });
-    const win = (x, y, z, w, h, side) => { // side: 0 front, 1 back, 2 left, 3 right
-      const f = side < 2, k = side === 0 || side === 3 ? 1 : -1, G = R() < .42 ? M.lit : M.dark, g = R() < .5 ? '#33474d' : '#2a3a42';
-      if (f) { S.box(x, y - .1, z, w + .24, h + .2, .1, white); G.box(x, y, z + k * .05, w, h, .06, g); S.box(x, y + h / 2 - .03, z + k * .09, w, .06, .02, white); if (shutters) for (const e of [-1, 1]) S.box(x + e * (w / 2 + .32), y - .06, z + k * .02, .36, h + .12, .08, door); }
-      else { S.box(x, y - .1, z, .1, h + .2, w + .24, white); G.box(x + k * .05, y, z, .06, h, w, g); S.box(x + k * .09, y + h / 2 - .03, z, .02, .06, w, white); }
-    };
-    const gable = (p, h, col, over = .45, pitch = .44) => {
-      const alongX = p.w >= p.d, L = (alongX ? p.w : p.d) / 2, H = (alongX ? p.d : p.w) / 2, rise = Math.min(H * pitch, 3.2), k = rise / H, y0 = h - over * k, T = .2;
-      const q = (l, y, t) => alongX ? [p.x + l, y, p.z + t] : [p.x + t, y, p.z + l], l = L + over, t = H + over;
-      for (const e of [-1, 1]) {
-        S.quad(q(-l, h + rise + T, 0), q(l, h + rise + T, 0), q(l, y0 + T, e * t), q(-l, y0 + T, e * t), roof); S.quad(q(-l, h + rise, 0), q(l, h + rise, 0), q(l, y0, e * t), q(-l, y0, e * t), white);
-        S.quad(q(-l, y0, e * t), q(l, y0, e * t), q(l, y0 + T, e * t), q(-l, y0 + T, e * t), white);
-        for (const a of [-1, 1]) S.quad(q(a * l, h + rise, 0), q(a * l, h + rise + T, 0), q(a * l, y0 + T, e * t), q(a * l, y0, e * t), white);
-      }
-      for (const a of [-1, 1]) S.tri(q(a * L, h, -H), q(a * L, h, H), q(a * L, h + rise, 0), col);
-      return rise;
-    };
-    let shutters = false;
-    if (b.k === 'shed') { for (const p of parts) { S.box(p.x, sink, p.z, p.w, 2.4 - sink, p.d, wall); gable(p, 2.4, wall, .25); solidPart(p, 2.4); } S.box(main.x, 0, main.d / 2, Math.min(2.4, main.w * .7), 2, .1, white); return; }
-    if (b.k === 'big') {
-      wall = pick(['#9a6250', '#a99c84', '#b3aa97']); const h = b.a > 1500 ? 6.5 : 4.6;
-      for (const p of parts) { S.box(p.x, sink, p.z, p.w, h - sink, p.d, wall); S.box(p.x, h, p.z, p.w + .3, .5, p.d + .3, white); S.box(p.x, h + .1, p.z, p.w - .6, .45, p.d - .6, roof); solidPart(p, h);
-        for (let x = -p.w / 2 + 2.5; x < p.w / 2 - 1.5; x += 4) { win(p.x + x, 1.1, p.z + p.d / 2, 2.4, 1.7, 0); win(p.x + x, 1.1, p.z - p.d / 2, 2.4, 1.7, 1); } }
-      M.lit.box(main.x, 0, main.z + main.d / 2, 2.6, 2.5, .16, '#fff'); S.box(main.x, 2.6, main.z + main.d / 2 + .8, 4, .25, 1.8, white); return;
-    }
-    if (b.k === 'terrace') {
-      const n = Math.max(2, Math.round(main.w / 6)), uw = main.w / n, h = 7.6;
-      for (let i = 0; i < n; i++) { const x = main.x - main.w / 2 + uw * (i + .5), col = pick(sidings); S.box(x, sink, main.z, uw, h - sink, main.d + (i % 2) * .5, col); const z = main.z + main.d / 2 + (i % 2) * .25; S.box(x - uw * .28, 0, z, 1, 2.1, .12, pick(['#7d2f28', '#23454a', '#3c2c24'])); win(x + uw * .18, .8, z, 1.7, 1.4, 0); for (const y of [3.4, 5.9]) { win(x - uw * .22, y, z, 1, 1.2, 0); win(x + uw * .22, y, z, 1, 1.2, 0); } }
-      gable(main, h, wall); solidPart(main, h); return;
-    }
-    // ---- houses: pick a plausible 1970s–90s suburban type from the footprint
-    let type = b.a < 112 ? 'colonial' : b.a < 150 ? pick(['colonial', 'colonial', 'split', 'rancher']) : pick(['split', 'rancher', 'colonial', 'split']);
-    if (b.home) { type = 'split'; wall = '#d3cdbb'; door = '#7d2f28'; }
-    const h = { colonial: 5.6, split: 4.7, rancher: 3 }[type]; shutters = b.home || R() < .6;
-    const brick = type === 'split' || R() < .3 ? pick(['#8a5145', '#7d4b3f', '#94614f']) : null, lower = type === 'split' ? 2.05 : 2.75;
-    parts.forEach((p, i) => {
-      const ph = i === 0 ? h : Math.min(p.w, p.d) < 2.6 ? 2.6 : type === 'colonial' && p.w * p.d > 32 && R() < .35 ? h : 2.9;
-      p.h = ph; S.box(p.x, sink, p.z, p.w, ph - sink, p.d, wall); S.box(p.x, sink, p.z, p.w + .08, -sink + .12, p.d + .08, found);
-      if (brick && (i === 0 || type !== 'split')) S.box(p.x, 0, p.z + .04, p.w + .06, Math.min(lower, ph), p.d + .08, brick);
-      p.rise = gable(p, ph, wall); solidPart(p, ph + 1);
+    const pick = a => a[R() * a.length | 0], S = M.solid, yaw = b.n, c = Math.cos(yaw), s = Math.sin(yaw), [cx, cz] = b.r[0];
+    const onU = Math.abs(s * Math.cos(b.t) + c * Math.sin(b.t)) > .7, toW = (x, z) => [cx + x * c + z * s, cz - x * s + z * c], G = (x, z) => this.height(...toW(x, z));
+    const st = b.s || '', defH = st[0] === '3' ? 8 : st[0] === '2' ? 5.6 : 3;
+    const parts = b.r.map(([x, z, w, d], i) => {
+      const dx = x - cx, dz = z - cz, p = { x: dx * c - dz * s, z: dx * s + dz * c, w: onU ? d : w, d: onU ? w : d, wx: x, wz: z }, q = b.q?.[i], gy = this.height(x, z);
+      if (q) { const a = q[3] ? b.t + Math.PI / 2 : b.t, ox = Math.cos(a) * q[2], oz = Math.sin(a) * q[2]; p.ridge = q[0]; p.slope = q[1]; p.off = ox * c - oz * s + ox * s + oz * c; p.type = q[4]; p.along = q[3] ? !onU : onU; } // along: ridge runs left to right
+      else { p.along = p.w >= p.d; p.slope = .42; p.off = 0; p.type = 1; p.ridge = gy + (b.k === 'shed' ? 2.3 : defH) + Math.min(p.w, p.d) / 2 * .42; }
+      const H = (p.along ? p.d : p.w) / 2; if (p.type === 0) p.slope = 0; p.eave = [-1, 1].map(e => p.ridge - p.slope * (H - e * p.off)); // eave heights on the - and + sides
+      const low = Math.min(...p.eave) - gy, min = b.k === 'shed' ? 1.7 : 2.35; if (low < min) { p.ridge += min - low; p.eave = p.eave.map(v => v + min - low); } return p;
     });
-    const Z = main.z + main.d / 2 + .08, half = main.w / 2, wing = parts.slice(1).find(p => p.w > 3.2 && p.w < 9 && p.d > 4 && Math.abs(p.x) > half * .5);
-    const garageIn = !wing && type !== 'rancher' && main.w > 11, gs = b.home ? 1 : R() < .5 ? -1 : 1, gx = garageIn ? gs * (half - 2.3) : 0;
-    const garage = (x, z, w) => { S.box(x, 0, z, w + .3, 2.25, .1, white); S.box(x, 0, z + .04, w, 2.1, .1, '#bdb6a2'); for (let y = .5; y < 2; y += .52) S.box(x, y, z + .1, w, .04, .02, '#8f8977'); };
-    if (wing) garage(wing.x, wing.z + wing.d / 2 + .06, Math.min(wing.w - 1, 4.8));
-    if (garageIn) garage(gx, Z, 2.9);
-    // front door, stoop, porch light
-    const dx = b.home ? 0 : type === 'colonial' ? 0 : (R() - .5) * main.w * .25, dy = type === 'split' ? .55 : 0;
-    S.box(dx, dy, Z, 1.36, 2.36, .1, white); S.box(dx, dy, Z + .05, 1, 2.15, .1, door); S.box(dx + .36, dy + 1, Z + .12, .08, .08, .08, '#c9a24a'); M.lit.box(dx + .95, dy + 1.8, Z + .1, .16, .3, .16, '#fff');
-    if (type === 'split') win(dx, 3.15, Z, 1.2, .95, 0);
-    const porch = !b.home && type !== 'split' && R() < .45, pw = porch ? Math.min(main.w - .6, 7) : 2.2, pz = porch ? 1.9 : 1.4;
-    S.box(dx * (porch ? .3 : 1), sink, Z + pz / 2, pw, dy - sink + .02, pz, '#9b958a'); if (dy) S.box(dx, sink, Z + pz + .2, pw, dy / 2 - sink, .4, '#8d877d');
-    S.box(dx * (porch ? .3 : 1), sink, Z + pz + .35, porch ? 1.8 : pw, -sink - .1, .7, '#8d877d');
-    if (porch) { const px = dx * .3; for (const e of [-1, -.33, .33, 1]) S.box(px + e * (pw / 2 - .15), 0, Z + pz - .12, .16, 2.55, .16, white); S.quad([px - pw / 2 - .2, 3.0, Z], [px + pw / 2 + .2, 3.0, Z], [px + pw / 2 + .2, 2.55, Z + pz + .3], [px - pw / 2 - .2, 2.55, Z + pz + .3], roof); S.box(px, 2.42, Z + pz - .1, pw + .3, .16, .2, white); }
-    // windows on every side, aligned per floor
-    const rows = type === 'colonial' ? [[.95, 1.3], [3.55, 1.25]] : type === 'split' ? [[.75, .85], [3, 1.25]] : [[1, 1.25]];
-    rows.forEach(([y, wh], r) => {
-      const n = Math.max(1, Math.floor(main.w / 3.1)), st = main.w / n;
-      for (let i = 0; i < n; i++) { const x = -half + st * (i + .5);
-        const blocked = (Math.abs(x - dx) < 1.75 && (r === 0 || type === 'split')) || (garageIn && r === 0 && Math.abs(x - gx) < 2.7) || parts.slice(1).some(p => p.z + p.d / 2 > main.d / 2 && Math.abs(p.x - x) < p.w / 2 + .7 && y < p.h + p.rise);
-        if (!blocked) win(x, y, Z, type === 'rancher' && i === 1 ? 1.9 : 1.05, wh, 0);
-        if (R() < .75 && !parts.slice(1).some(p => p.z - p.d / 2 < -main.d / 2 && Math.abs(p.x - x) < p.w / 2 + .7)) win(x, y, -main.d / 2 - .06, 1.05, wh, 1); }
-      for (const e of [2, 3]) for (const z of main.d > 7 ? [-main.d / 4, main.d / 4] : [0]) { const x = (e === 3 ? 1 : -1) * (half + .06); if (R() < .7 && !parts.slice(1).some(p => Math.sign(p.x) === Math.sign(x) && Math.abs(p.x) + p.w / 2 > half)) win(x, y, z, .95, wh, e); }
-    });
-    if (R() < .55) { const e = R() < .5 ? -1 : 1; S.box(e * (half + .35), sink, -main.d * .1, .8, h + main.rise + .9 - sink, 1.3, '#7d4b3f'); }
-    // foundation shrubs
-    for (let x = -half + .8; x < half - .5; x += 1.5) if (R() < .5 && Math.abs(x - dx) > 1.9 && !(garageIn && Math.abs(x - gx) < 2.4)) { const q = .5 + R() * .4; const [wx, wz] = toW(x, main.d / 2 + .9); if (!this.shrubs) this.shrubs = []; this.shrubs.push([wx, wz, q]); }
-    const L = Math.hypot(tx, tz); this.mail.push([b.f[0] - tx / L * 5.2 + tz / L * 3, b.f[1] - tz / L * 5.2 - tx / L * 3, Math.atan2(tx, tz)]);
-    if (b.home) { const [x, z] = toW(dx, main.d / 2 + 2.6); this.home = { x, z, yaw }; }
+    const main = parts[0], front = main.z + main.d / 2; let lo = 1e9; for (const p of parts) for (const i of [-1, 1]) for (const j of [-1, 1]) lo = Math.min(lo, G(p.x + i * p.w / 2, p.z + j * p.d / 2));
+    const base = Math.max(G(0, front + 1), G(main.w * .3, front + 1), G(-main.w * .3, front + 1)) + .2, sink = lo - base - .6; for (const m of [S, M.dark, M.lit]) m.at(cx, base, cz, yaw);
+    for (const p of parts) { p.ridge -= base; p.eave = p.eave.map(v => v - base); }
+    const lum = (b.c[0] + b.c[1] + b.c[2]) / 3, roof = new THREE.Color().setRGB(...b.c.map(v => clamp(lum + (v - lum) * 1.5 - 8, 42, 175) / 255), THREE.SRGBColorSpace), white = '#ddd8c8', found = '#77716a';
+    const old = b.y && b.y < 1990, inset = b.k === 'big' || b.k === 'terrace' ? .1 : .32;
+    const siding = pick(b.y >= 1990 || !b.y ? ['#d9d2bd', '#cfc4a6', '#c4b48f', '#b9b4a6', '#a9adab', '#ddd8ca', '#9aa5a8', '#bfae8c', '#8f9a92'] : ['#ddd8ca', '#d9d2bd', '#cdbf95', '#c4b48f', '#a9adab', '#8f9f97', '#b9b4a6', '#93a3ad']), brick = pick(['#8f5a49', '#85503f', '#9a6552', '#7c4c40']);
+    let wall = b.w ? b.w[0] : b.m === 'brick' ? brick : b.m === 'stucco' ? '#cbbda0' : siding, face = wall; if (!b.w && old && b.y >= 1960 && (st[0] === '1' || st === 'foyer' || st === 'level') && R() < .6) face = brick; else if (!b.w && b.y >= 1990 && R() < .25) face = brick; if (b.home) wall = face = '#94604c';
+    const dark = '#23282a', shut = b.home || b.w ? dark : pick([dark, dark, '#5d2a26', '#27424a', '#2f4636', null, null]), door = b.home ? '#e6e2d6' : pick(['#7d2f28', '#23454a', '#3c2c24', '#e0dac8', '#2f4a35', '#e0dac8']);
+
+    // ---- roofs and walls straight from the fitted planes
+    const shell = (p, col, colF) => {
+      const A = p.along, H = (A ? p.d : p.w) / 2, L = (A ? p.w : p.d) / 2, o = clamp(p.off, -H * .6, H * .6), T = .16, P = (l, y, t) => A ? [p.x + l, y, p.z + t] : [p.x + t, y, p.z + l], r = p.ridge, y = t => r - p.slope * Math.abs(t - o);
+      const h = H - inset, l = L - inset, hip = p.type === 2 ? Math.min(H, L - .3) : 0;
+      if (p.type === 0) { S.box(p.x, r - .12, p.z, p.w, .3, p.d, roof); S.box(p.x, sink, p.z, p.w - inset * 2, r - sink - .1, p.d - inset * 2, col); return; }
+      for (const e of [-1, 1]) { const E = e * H, ye = y(E);
+        S.quad(P(-L + hip, r + T, o), P(L - hip, r + T, o), P(L, ye + T, E), P(-L, ye + T, E), roof); S.quad(P(-L, ye, E), P(L, ye, E), P(L, ye + T, E), P(-L, ye + T, E), white);
+        S.quad(P(-L + hip, r - .02, o), P(L - hip, r - .02, o), P(L, ye - .02, E), P(-L, ye - .02, E), white);
+        if (hip) { S.tri(P(e * (L - hip), r + T, o), P(e * L, y(-H) + T, -H), P(e * L, y(H) + T, H), roof); S.quad(P(e * L, y(-H), -H), P(e * L, y(H), H), P(e * L, y(H) + T, H), P(e * L, y(-H) + T, -H), white); }
+        else for (const g of [-1, 1]) S.quad(P(g * L, r - .04, o), P(g * L, r + T, o), P(g * L, ye + T, E), P(g * L, ye - .04, E), white);
+        const t = e * h, fc = A && e > 0 ? colF : col; S.quad(P(-l, sink, t), P(l, sink, t), P(l, y(t), t), P(-l, y(t), t), fc);
+        const gc = !A && e > 0 ? colF : col, top = hip ? Math.min(y(-h), y(h)) : 0; if (hip) S.quad(P(e * l, sink, -h), P(e * l, sink, h), P(e * l, top, h), P(e * l, top, -h), gc);
+        else { S.quad(P(e * l, sink, -h), P(e * l, sink, h), P(e * l, y(h), h), P(e * l, y(-h), -h), gc); S.tri(P(e * l, y(-h), -h), P(e * l, y(h), h), P(e * l, r, o), wall === face ? gc : wall); } }
+    };
+    const solidPart = p => this.addObstacle({ x: p.wx, z: p.wz, hx: p.w / 2 - inset, hz: p.d / 2 - inset, yaw, h: base + p.ridge });
+    // window on side f: 0 front, 1 back, 2 left, 3 right
+    const win = (x, y, z, w, h, f, sh = shut, lights = 1) => { const lit = R() < .4 ? M.lit : M.dark, g = R() < .5 ? '#33474d' : '#2a3a42', fr = f < 2, k = f === 0 || f === 3 ? 1 : -1, bx = (m, u, v, t, a, q, dd, col) => fr ? m.box(x + u, v, z + k * t, a, q, dd, col) : m.box(x + k * t, v, z + u, dd, q, a, col);
+      bx(S, 0, y - .09, .03, w + .2, h + .18, .08, white); bx(lit, 0, y, .07, w, h, .05, g); bx(S, 0, y + h / 2 - .025, .1, w, .05, .02, white); for (let i = 1; i < lights; i++) bx(S, (i / lights - .5) * w, y, .1, .08, h, .02, white); if (sh) for (const e of [-1, 1]) bx(S, e * (w / 2 + .3), y - .05, .05, .34, h + .1, .06, sh); };
+    const covered = (x, z, me) => parts.some(p => p !== me && Math.abs(p.x - x) < p.w / 2 && Math.abs(p.z - z) < p.d / 2);
+    const yAt = (p, x, z) => p.type === 0 ? p.ridge : p.type === 2 ? Math.min(...p.eave) : p.ridge - p.slope * Math.abs((p.along ? z - p.z : x - p.x) - p.off);
+    const garage = (x, z, w) => { const g0 = clamp(G(x, z + 1) - base + .04, -.9, 0), n = w > 4 ? 2 : 1, q = n === 2 ? 2.5 : Math.min(2.7, w); for (let i = 0; i < n; i++) { const X = x + (i - (n - 1) / 2) * 2.85; S.box(X, g0, z + .02, q + .26, 2.24 - g0 * .5, .08, white); S.box(X, g0, z + .06, q, 2.1 - g0 * .5, .08, '#dcd7c9'); for (const y of [.52, 1.04, 1.56]) S.box(X, y + g0 * .6, z + .11, q, .03, .01, '#a9a498'); if (b.home) for (let j = -1.5; j < 2; j++) M.dark.box(X + j * q / 4.3, 1.68, z + .11, q / 5.4, .26, .02, '#2a3a42'); } };
+
+    if (b.k === 'shed') { for (const p of parts) { shell(p, siding, siding); solidPart(p); } S.box(main.x, 0, front - inset + .03, Math.min(2.4, main.w * .6), 1.95, .08, white); return; }
+    if (b.k === 'big') { wall = face = pick(['#9a6250', '#a99c84', '#b3aa97']); for (const p of parts) { shell(p, wall, wall); solidPart(p); for (const f of [0, 1]) for (let x = -p.w / 2 + 2.5; x < p.w / 2 - 1.5; x += 4) { const z = p.z + (f ? -1 : 1) * (p.d / 2 - inset); if (!covered(p.x + x, z + (f ? -.6 : .6), p) && yAt(p, p.x + x, z) > 3) win(p.x + x, 1.1, z, 2.4, 1.5, f, null, 3); } } M.lit.box(main.x, 0, front, 2.6, 2.4, .16, '#fff'); S.box(main.x, 2.5, front + .7, 4, .22, 1.6, white); return; }
+    if (b.k === 'terrace') { for (const p of parts) { shell(p, siding, siding); solidPart(p); if (p !== main) continue; const n = Math.max(2, Math.round(p.w / 6)), uw = p.w / n, e = yAt(p, p.x, front - inset), three = st[0] === '3' || e > 6.8; for (let i = 0; i < n; i++) { const x = p.x - p.w / 2 + uw * (i + .5), z = front - inset + .02, col = pick(['#d9d2bd', '#c4b48f', '#a9adab', '#93a3ad', '#9a6552']); S.box(x, sink, z, uw - .04, e - sink - .1, .14, col); S.box(x - uw * .3, 0, z + .08, .95, 2.05, .1, pick(['#7d2f28', '#23454a', '#3c2c24'])); if (three) garage(x + uw * .15, z + .06, 2.6); else win(x + uw * .18, .9, z + .07, 1.6, 1.3, 0, null, 2); for (const y of three ? [3.3, 5.8] : [3.4]) if (y + 1.3 < e) { win(x - uw * .22, y, z + .07, 1, 1.25, 0, null); win(x + uw * .22, y, z + .07, 1, 1.25, 0, null); } } } return; }
+
+    if (b.home) return this.homeplace(b, { S, M, main, toW, base, sink, roof, white, wall, win, garage, solidPart, front, inset, tx: b.f });
+    // ---- ordinary houses
+    for (const p of parts) { shell(p, wall, face); solidPart(p); S.box(p.x, sink, p.z, p.w - inset * 2 + .06, -sink + .1, p.d - inset * 2 + .06, found); }
+    const fz = p => p.z + p.d / 2 - inset, eF = yAt(main, main.x, front - inset), foyer = st === 'foyer' || (st[0] === '1' && !b.s.includes('.') && eF > 3.7 && eF < 5), two = !foyer && (eF > 4.5 || (st[0] === '2' && eF > 4.1)), up = two ? 3.45 : 0;
+    let gx = null, gp = null, gw = 0; if (b.g) { gw = b.g[1] >= 4.6 ? 5.4 : 2.7; gp = parts.filter(p => Math.abs(p.x - b.g[0]) < p.w / 2 + .3 && p.w > gw + .5).sort((a, q) => fz(q) - fz(a))[0]; if (!gp) { gw = 2.7; gp = parts.filter(p => Math.abs(p.x - b.g[0]) < p.w / 2 && p.w > 3.4).sort((a, q) => fz(q) - fz(a))[0]; } if (gp && gp === main && main.w < 8.5) gw = Math.min(gw, main.w * .5); if (gp) { gx = clamp(b.g[0], gp.x - gp.w / 2 + gw / 2 + .7, gp.x + gp.w / 2 - gw / 2 - .7); garage(gx, fz(gp), gw); } }
+    const inGar = (p, x, m) => p === gp && Math.abs(x - gx) < gw / 2 + m;
+    let dp = main, dx = main.x, cand = [0, .12, -.12, .24, -.24, .34, -.34].map(k => main.x + k * main.w).filter(x => !covered(x, fz(main) + .5, main) && !inGar(main, x, 1)); if (cand.length) dx = cand[two || foyer ? 0 : Math.min(cand.length - 1, R() * 3 | 0)];
+    const dz = fz(dp), dy = foyer ? .5 : 0; S.box(dx, dy, dz + .02, 1.32, 2.3, .1, white); S.box(dx, dy, dz + .07, .95, 2.1, .08, door); M.lit.box(dx + .9, dy + 1.75, dz + .08, .15, .28, .14, '#fff'); S.box(dx, sink, dz + .75, 2.1, dy - sink + .02, 1.5, '#9b958a'); S.box(dx, sink, dz + 1.7, 1.6, dy / 2 - sink - .1, .5, '#8d877d');
+    if (!foyer && !two && R() < .35) { for (const e of [-1, 1]) S.box(dx + e * 1.4, 0, dz + 1.45, .14, Math.min(eF, 2.6), .14, white); S.box(dx, Math.min(eF, 2.6) - .05, dz + .75, 3.2, .16, 1.7, roof); }
+    for (const p of parts) for (const f of [0, 1, 2, 3]) {
+      const fr = f < 2, len = (fr ? p.w : p.d) - 2 * inset, sgn = f === 0 || f === 3 ? 1 : -1, n = Math.max(1, Math.round(len / (fr ? 3 : 4.2)));
+      for (let i = 0; i < n; i++) { const t = -len / 2 + len / n * (i + .5), x = fr ? p.x + t : p.x + sgn * (p.w / 2 - inset), z = fr ? p.z + sgn * (p.d / 2 - inset) : p.z + t, ox = fr ? 0 : sgn * .5, oz = fr ? sgn * .5 : 0; if (len / n < 1.6 || covered(x + ox, z + oz, p)) continue;
+        const e = yAt(p, x, z) - .2, big = f === 0 && !two && !foyer && len / n > 2.9 && (i * 7 + n) % 3 === 1, keep = f === 0 || R() < .72, rows = foyer && e > 3.6 ? [[.35, .8], [2.55, 1.2]] : [[.95, 1.25], [3.6, 1.25], [6.2, 1.2]];
+        rows.forEach(([y, h], r) => { if (y + h > e || !keep) return; if (f === 0 && ((r === 0 || foyer && r === 1 && false) && (inGar(p, x, .7) || p === dp && Math.abs(x - dx) < 1.65))) return; win(x, y, z, big ? 2 : foyer && r === 0 ? 1.1 : 1, h, f, f === 0 && !(foyer && r === 0) ? shut : null, big ? 3 : 1); }); } }
+    if (old ? R() < .6 : R() < .25) { const e = gx !== null ? -Math.sign(gx - main.x) || 1 : 1, X = main.x + e * (main.w / 2 - inset + .3), Z = main.z - main.d * .1; if (!covered(X, Z, main)) S.box(X, sink, Z, .7, main.ridge + .7 - sink, 1.2, brick); }
+    this.yard(b, toW, main, front, dx, gp === main ? gx : 1e9, R);
+  }
+  yard(b, toW, main, front, dx, gx, R) {
+    this.shrubs ||= []; for (let x = main.x - main.w / 2 + .9; x < main.x + main.w / 2 - .6; x += 1.4) if (R() < .5 && Math.abs(x - dx) > 1.7 && Math.abs(x - gx) > 3.2) this.shrubs.push([...toW(x, front + .55), .4 + R() * .35]);
+    const [cx, cz] = b.r[0], tx = b.f[0] - cx, tz = b.f[1] - cz, L = Math.hypot(tx, tz); this.mail.push([b.f[0] - tx / L * 5.2 + tz / L * 3, b.f[1] - tz / L * 5.2 - tx / L * 3, Math.atan2(tx, tz)]);
+  }
+  // The starting house, modelled by hand: brick rancher, recessed white-posted porch, two-car garage under a lower roof.
+  homeplace(b, { S, M, main, toW, sink, roof, white, wall, win, garage, solidPart, front, inset }) {
+    const W = main.w, x0 = main.x - W / 2, x1 = main.x + W / 2, back = main.z - main.d / 2, gW = 6.2, split = x1 - gW, wing = x0 + 3.6, rec = 1.9, F = front - .35, B = back + .35, eave = 2.62, trim = '#e4e0d4', shutter = '#1f2426', sl = .33;
+    const slab = (a, c, f, bk, ye) => { const m = (f + bk) / 2, r = ye + (f - bk) / 2 * sl, T = .18; for (const [z, k] of [[f, 1], [bk, -1]]) { S.quad([a, r + T, m], [c, r + T, m], [c, ye + T, z], [a, ye + T, z], roof); S.quad([a, r, m], [c, r, m], [c, ye, z], [a, ye, z], trim); S.box((a + c) / 2, ye - .06, z - k * .03, c - a, .26, .08, trim); for (const x of [a, c]) S.quad([x, r - .1, m], [x, r + T, m], [x, ye + T, z], [x, ye - .1, z], trim); } for (const x of [a + .35, c - .35]) S.tri([x, ye, bk + .35], [x, ye, f - .35], [x, r - .1, m], wall); return r; };
+    const box = (a, c, f, bk, h) => S.box((a + c) / 2, sink, (f + bk) / 2, c - a, h - sink, f - bk, wall);
+    const top = slab(x0, split + .3, front, back, eave); slab(split, x1, front - .5, back + 1.2, eave - .28);
+    box(x0 + .35, wing, F, B, eave); box(wing, split, F - rec, B, eave); box(split, x1 - .35, F - .5, B + 1.2, eave - .28);
+    S.box((wing + split) / 2, sink, F - rec / 2, split - wing, -sink + .06, rec + .1, '#a39c90'); // porch floor
+    for (const x of [wing + .12, wing + (split - wing) * .46, split - .1]) S.box(x, 0, F - .06, .2, eave, .2, trim);
+    const P = F - rec, dx = wing + (split - wing) * .25; S.box(dx, .06, P + .02, 1.95, 2.25, .1, trim); S.box(dx, .06, P + .07, .95, 2.08, .08, '#efece2'); for (const e of [-1, 1]) { M.lit.box(dx + e * .72, .35, P + .07, .24, 1.7, .05, '#fff'); S.box(dx + e * .2, 1.2, P + .12, .2, .7, .02, '#d2cec2'); } S.box(dx + .36, 1, P + .13, .06, .1, .06, '#3a3a36'); M.lit.box(dx + 1.25, 1.7, P + .1, .15, .3, .15, '#fff');
+    win(wing + (split - wing) * .73, .75, P, 2.9, 1.3, 0, shutter, 3); win((x0 + wing) / 2, .9, F, 1.15, 1.25, 0, shutter); garage((split + x1) / 2 - .1, F - .5, 5.4);
+    for (const x of [x0 + 2.5, x0 + 6, x0 + 9.5]) win(x, .9, B, 1.1, 1.2, 1, null); for (const z of [main.z - 2, main.z + 1.5]) win(x0 + .35, .95, z, 1, 1.2, 2, null);
+    S.box(split - 1, 0, main.z - .6, .75, top + 1, 1.3, '#7f4c3e'); S.box(split - 1, top + 1, main.z - .6, .9, .12, 1.45, '#6b6660');
+    S.box(wing + .75, .06, P + .75, .5, .42, .5, '#cfcabb'); S.box(wing + .75, .48, P + .52, .5, .5, .07, '#cfcabb'); // porch chair
+    solidPart(main); this.shrubs ||= []; for (let x = wing + .6; x < split - .4; x += 1.15) if (Math.abs(x - dx) > 1.1) this.shrubs.push([...toW(x, F + .7), .38]); this.shrubs.push([...toW(x0 + .7, F + 1), .95]);
+    const [mx, mz] = [b.f[0] - 2.2, b.f[1] + 5.4]; this.mail.push([mx, mz, Math.PI]); this.shrubs.push([mx + .9, mz + .5, .8]); const [x, z] = toW(dx, F + 1.4); this.home = { x, z, yaw: b.n };
   }
 
   // ---- greenery ----------------------------------------------------------
@@ -203,16 +202,13 @@ export class World {
     const R = rng(42), blob = (M, x, y, z, r, det, col, sq = 1) => { const g = new THREE.IcosahedronGeometry(r, det), p = g.attributes.position; for (let i = 0; i < p.count; i += 3) { const v = [0, 1, 2].map(k => { const a = p.getX(i + k), b = p.getY(i + k), c = p.getZ(i + k), n = 1 + .13 * Math.sin(a * 7 + b * 5) * Math.cos(c * 6 + b * 3); return [x + a * n, y + b * n * sq, z + c * n]; }); M.tri(...v, col); } };
     const cone = (M, y0, y1, r, col, n = 7) => { for (let i = 0; i < n; i++) { const a = i / n * 6.283, b = (i + 1) / n * 6.283; M.tri([Math.cos(a) * r, y0, Math.sin(a) * r], [Math.cos(b) * r, y0, Math.sin(b) * r], [0, y1, 0], col); } };
     const trunk = (M, h, r) => { for (let i = 0; i < 5; i++) { const a = i / 5 * 6.283, b = (i + 1) / 5 * 6.283, q = (t, y, k) => [Math.cos(t) * r * k, y, Math.sin(t) * r * k]; M.quad(q(a, -.3, 1.3), q(b, -.3, 1.3), q(b, h, .7), q(a, h, .7), '#4a3b32'); } };
-    const kinds = [0, 1, 2, 3, 4, 5].map(n => { const k = n % 3, far = n > 2, M = new Mesher(); if (k === 2) { trunk(M, 1.2, .065); cone(M, .8, 2.4, .85, '#8fa08f'); cone(M, 1.6, 3.2, .68, '#a5b5a2'); cone(M, 2.5, 4.1, .45, '#c0ccb8'); } else { trunk(M, 1.9, .068); blob(M, 0, 2.1, 0, .82, far ? 0 : 1, '#9fae98', .85); blob(M, k ? .42 : -.4, 1.85, .3, .55, 0, '#87988a', .85); blob(M, k ? -.3 : .35, 2.65, -.2, .52, far ? 0 : k, '#c9d0ae', .85); } return M.geometry(); });
+    const kinds = [0, 1, 2, 3, 4, 5].map(n => { const k = n % 3, far = n > 2, M = new Mesher(); if (k === 2) { trunk(M, 1.2, .065); cone(M, .8, 2.4, .85, '#8fa08f'); cone(M, 1.6, 3.2, .68, '#a5b5a2'); cone(M, 2.5, 4.1, .45, '#c0ccb8'); } else { trunk(M, 1.9, .075); blob(M, 0, 2.1, 0, .82, far ? 0 : 1, '#9fae98', .85); blob(M, k ? .42 : -.4, 1.85, .3, .55, 0, '#87988a', .85); blob(M, k ? -.3 : .35, 2.65, -.2, .52, far ? 0 : k, '#c9d0ae', .85); } return M.geometry(); });
     const cols = ['#5f7a4c', '#54704f', '#6c7f48', '#4b6a55', '#7b8447', '#5a7a5e'], warm = ['#a8763a', '#97532f', '#b08b3d'], pine = ['#3f5f52', '#365349', '#4a6853'];
-    const parked = this.d.cars, chunks = new Map(), list = this.d.trees.filter(([x, z]) => !parked.some(c => Math.abs(c[0] - x) < 2.8 && Math.abs(c[1] - z) < 2.8));
-    for (let k = 0; k < 420; k++) { const s = R() * 4 | 0, t = R(), o = 4 + R() * 45; const x = s < 2 ? this.x0 + t * (this.x1 - this.x0) : s === 2 ? this.x0 - o : this.x1 + o, z = s >= 2 ? this.z0 + t * (this.z1 - this.z0) : s === 0 ? this.z0 - o : this.z1 + o; list.push([x, z, 4 + R() * 1.5]); }
-    this.treeCount = list.length; this.groves = [];
-    for (const [x, z, r] of list) {
-      const kind = R() < .16 ? 2 : R() < .5 ? 0 : 1, key = Math.floor(x / 120) + ',' + Math.floor(z / 120) + ',' + kind;
-      if (!chunks.has(key)) chunks.set(key, []);
-      const c = new THREE.Color(kind === 2 ? pine[R() * 3 | 0] : R() < .07 ? warm[R() * 3 | 0] : cols[R() * 6 | 0]).multiplyScalar(1.7 + R() * .5);
-      chunks.get(key).push([x, z, r * (kind === 2 ? .8 : 1), r * (.85 + R() * .35), R() * 6.28, c]); this.addObstacle({ x, z, r: .07 * r + .06, h: -1e9 });
+    const parked = this.d.cars, chunks = new Map(), list = this.d.trees; this.treeCount = list.length; this.groves = [];
+    for (const [x, z, r, h, ever, red] of list) { // position, crown radius and height are all measured
+      const kind = ever ? 2 : R() < .5 ? 0 : 1, key = Math.floor(x / 90) + ',' + Math.floor(z / 90) + ',' + kind; if (!chunks.has(key)) chunks.set(key, []);
+      const c = new THREE.Color(ever ? pine[R() * 3 | 0] : red ? warm[1] : R() < .06 ? warm[R() * 3 | 0] : cols[R() * 6 | 0]).multiplyScalar(1.7 + R() * .5);
+      chunks.get(key).push([x, z, ever ? Math.min(r * 1.1, h * .28) : r * 1.05, h / (ever ? 4.1 : 3.05), R() * 6.28, c]); if (!parked.some(p => Math.hypot(p[0] - x, p[1] - z) < 2.2)) this.addObstacle({ x, z, r: clamp(.012 * h, .08, .32), h: -1e9 });
     }
     const mat = toon({ vertexColors: true }), q = new THREE.Object3D();
     for (const [key, l] of chunks) { const m = new THREE.InstancedMesh(kinds[+key.split(',')[2]], mat, l.length); l.forEach(([x, z, s, h, a, c], i) => { q.position.set(x, this.height(x, z), z); q.scale.set(s, h, s); q.rotation.y = a; q.updateMatrix(); m.setMatrixAt(i, q.matrix); m.setColorAt(i, c); }); m.castShadow = m.receiveShadow = true; this.scene.add(m); m.computeBoundingSphere(); const lo = new THREE.InstancedMesh(kinds[+key.split(',')[2] + 3], mat, l.length); lo.instanceMatrix = m.instanceMatrix; lo.instanceColor = m.instanceColor; lo.boundingSphere = m.boundingSphere; this.scene.add(lo); this.groves.push([m, lo]); }

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { World } from './world.js';
 import { Painter } from './post.js';
 import { Cars, TYPES } from './cars.js';
-import { Player, LOOK, DEFAULT } from './player.js';
+import { Player } from './player.js';
 import { clamp, lerp, damp, wrap } from './util.js';
 const $ = id => document.getElementById(id), store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
 
@@ -28,14 +28,14 @@ const sky = new THREE.Mesh(new THREE.SphereGeometry(800, 32, 16), new THREE.Shad
   float cl=smoothstep(.42,.66,k);c=mix(c,mix(top*.75+hor*.25,hor*1.15+sunc*.18,smoothstep(.45,.8,k+s*.18)),cl*.75);c+=sunc*(pow(s,6.)*.2+pow(s,90.)*.6);c+=sunc*smoothstep(.9988,.9992,s)*1.5;
   gl_FragColor=vec4(mix(fogc,c,smoothstep(-.01,.16,v.y)),1.);}` })); sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 
-const st = { mode: 'load', time: store.get('aa-time') ?? 0, yaw: 0, pitch: .16, dist: 4.6, idle: 9, look: { ...DEFAULT, ...store.get('aa-look') }, map: true, keys: {}, camAt: new THREE.Vector3(), first: true }; if (!TIMES[st.time]) st.time = 0;
+const st = { mode: 'load', time: store.get('aa-time') ?? 0, yaw: 0, pitch: .16, dist: 4.6, idle: 9, map: true, keys: {}, camAt: new THREE.Vector3(), first: true }; if (!TIMES[st.time]) st.time = 0;
 let world, cars, player, mapImg;
 const cur = {}; for (const k in TIMES[0]) cur[k] = TIMES[st.time][k]?.clone ? TIMES[st.time][k].clone() : TIMES[st.time][k];
 function light(dt) {
   const t = TIMES[st.time], k = 1 - Math.exp(-dt * 1.6); for (const n in t) { if (n === 'name') continue; if (n === 'dir') cur.dir.lerp(t.dir, k).normalize(); else if (t[n].isColor) cur[n].lerp(t[n], k); else cur[n] = lerp(cur[n], t[n], k); }
   hemi.color.copy(cur.sky); hemi.groundColor.copy(cur.ground); hemi.intensity = cur.hi; sun.color.copy(cur.sun); sun.intensity = cur.si; scene.fog.color.copy(cur.fog); scene.fog.near = cur.near; scene.fog.far = cur.far; cam.far = 900;
   const u = sky.material.uniforms; u.top.value.copy(cur.top); u.hor.value.copy(cur.hor); u.fogc.value.copy(cur.fog); u.sunc.value.copy(cur.sun); u.dir.value.copy(cur.dir); u.time.value += dt;
-  const g = painter.grade.uniforms; g.shadow.value.copy(cur.shadow).convertLinearToSRGB(); g.light.value.copy(cur.light).convertLinearToSRGB().multiplyScalar(.68); g.exposure.value = cur.exp * (st.mode === 'create' ? 1.7 : 1);
+  const g = painter.grade.uniforms; g.shadow.value.copy(cur.shadow).convertLinearToSRGB(); g.light.value.copy(cur.light).convertLinearToSRGB().multiplyScalar(.68); g.exposure.value = cur.exp;
   world.litMat.color.set('#ffb35c').multiplyScalar(.35 + cur.lamps * 1.15); cars.activeHead.color.set('#fff0c4').multiplyScalar(.7 + cur.lamps); cars.lamp.intensity = cars.active ? cur.lamps * cur.lamps * 170 : 0;
 }
 
@@ -44,11 +44,11 @@ const k = st.keys, moveKeys = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'Ar
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return; if (moveKeys.includes(e.code) && st.mode === 'play') e.preventDefault(); if (e.repeat) return; k[e.code] = true; if (st.mode !== 'play') return;
   if (e.code === 'KeyE' || e.code === 'KeyF') useCar(); if (e.code === 'KeyT') { st.time = (st.time + 1) % TIMES.length; store.set('aa-time', st.time); toast(TIMES[st.time].name); } if (e.code === 'KeyM') { st.map = !st.map; $('map').hidden = !st.map; }
-  if (e.code === 'KeyH') goHome(); if (e.code === 'KeyC') create(); if (e.code === 'KeyP') { const u = painter.paint.uniforms.amt; u.value = u.value ? 0 : 1; toast(u.value ? 'Brushwork on' : 'Brushwork off'); } if (e.code === 'KeyQ') { painter.q = painter.q === 1 ? .45 : 1; slow = -20; size(); toast(painter.q === 1 ? 'High quality' : 'Faster, softer picture'); }
+  if (e.code === 'KeyH') goHome(); if (e.code === 'KeyP') { const u = painter.paint.uniforms.amt; u.value = u.value ? 0 : 1; toast(u.value ? 'Brushwork on' : 'Brushwork off'); } if (e.code === 'KeyQ') { painter.q = painter.q === 1 ? .45 : 1; slow = -20; size(); toast(painter.q === 1 ? 'High quality' : 'Faster, softer picture'); }
 });
 addEventListener('keyup', e => k[e.code] = false); addEventListener('blur', () => { for (const c in k) k[c] = false; });
-let drag = false; canvas.addEventListener('mousedown', () => { drag = true; if (st.mode === 'play') canvas.requestPointerLock?.()?.catch?.(() => { }); }); addEventListener('mouseup', () => drag = false);
-addEventListener('mousemove', e => { if (document.pointerLockElement !== canvas && !drag) return; if (st.mode === 'create') { player.yaw += e.movementX * .01; return; } st.yaw -= e.movementX * .0026; st.pitch = clamp(st.pitch + e.movementY * .002, -.25, 1.1); st.idle = 0; });
+let drag = false; canvas.addEventListener('mousedown', () => { drag = true; st.looked = true; if (st.mode === 'play') canvas.requestPointerLock?.()?.catch?.(() => { }); }); addEventListener('mouseup', () => drag = false);
+addEventListener('mousemove', e => { if (document.pointerLockElement !== canvas && !drag) return; st.yaw -= e.movementX * .0026; st.pitch = clamp(st.pitch + e.movementY * .002, -.25, 1.1); st.idle = 0; });
 canvas.addEventListener('wheel', e => { e.preventDefault(); st.dist = clamp(st.dist * (1 + e.deltaY * .001), 2, 9); }, { passive: false });
 let toastT; function toast(s) { $('toast').textContent = s; $('toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('on'), 2200); }
 
@@ -56,13 +56,7 @@ function useCar() {
   if (cars.active) { if (Math.abs(cars.active.v) > 4) return toast('Slow down first'); const [x, z] = cars.exitSpot(), c = cars.leave(); player.x = x; player.z = z; player.yaw = c.yaw; player.v = 0; player.g.visible = true; st.idle = 0; return; }
   const c = cars.nearest(player.x, player.z); if (c) { cars.enter(c); player.g.visible = false; st.idle = 9; toast(cars.name(c)); }
 }
-function goHome() { if (cars.active) cars.leave(); const h = world.home; player.x = h.x; player.z = h.z; player.yaw = h.yaw; player.v = 0; player.g.visible = true; st.yaw = h.yaw + .35; st.pitch = .16; st.first = true; }
-function create() {
-  if (cars.active) return toast('Step out of the car first'); st.mode = 'create'; document.exitPointerLock?.(); document.body.className = 'create'; const box = $('rows'); box.replaceChildren(); st.yaw = player.yaw;
-  for (const [key, def] of Object.entries(LOOK)) { const f = document.createElement('fieldset'), l = document.createElement('legend'); l.textContent = def.label; f.append(l); (def.colors || def.names).forEach((v, i) => { const b = document.createElement('button'); b.type = 'button'; if (def.colors) { b.className = 'sw'; b.style.background = v; b.setAttribute('aria-label', `${def.label} ${i + 1}`); } else b.textContent = v; b.setAttribute('aria-pressed', st.look[key] === i); b.onclick = () => { st.look[key] = i; for (const o of f.querySelectorAll('button')) o.setAttribute('aria-pressed', o === b); player.dress(st.look); store.set('aa-look', st.look); }; f.append(b); }); box.append(f); }
-}
-$('go').onclick = () => { store.set('aa-look', st.look); st.mode = 'play'; document.body.className = 'play'; $('go').blur(); st.first = true; player.yaw = st.yaw; canvas.requestPointerLock?.()?.catch?.(() => { }); toast('Andorick Acres'); };
-
+function goHome() { if (cars.active) cars.leave(); const h = world.home; player.x = h.x; player.z = h.z; player.yaw = h.yaw; player.v = 0; player.g.visible = true; st.yaw = h.yaw + 1.25; st.pitch = .16; st.first = true; }
 // ---- simulation ---------------------------------------------------------
 const want = new THREE.Vector3(), eye = new THREE.Vector3();
 function step(dt) {
@@ -74,12 +68,11 @@ function step(dt) {
     const q = world.resolve(player.x + Math.sin(player.yaw) * player.v * dt, player.z + Math.cos(player.yaw) * player.v * dt, .34, cars.around(player.x, player.z)); player.x = q.x; player.z = q.z; edge = q.edge; player.pose(dt, world.height(q.x, q.z) + (world.onRoad(q.x, q.z) ? .045 : 0));
   }
   if (edge && !st.edge) toast('The fog is too thick to go on.'); st.edge = edge;
-  const near = play && !cars.active && cars.nearest(player.x, player.z); $('hint').textContent = near ? `E  Drive the ${cars.name(near)}` : cars.active && Math.abs(cars.active.v) < 1 ? 'E  Get out' : ''; $('dash').hidden = !cars.active; camera(dt); light(dt);
+  const near = play && !cars.active && cars.nearest(player.x, player.z); $('hint').textContent = near ? `E  Drive the ${cars.name(near)}` : cars.active && Math.abs(cars.active.v) < 1 ? 'E  Get out' : !st.looked ? 'Click to look around' : ''; $('dash').hidden = !cars.active; camera(dt); light(dt);
   const y = world.height(player.x, player.z); sun.target.position.set(Math.round(cam.position.x / 4) * 4, y, Math.round(cam.position.z / 4) * 4); sun.position.copy(sun.target.position).addScaledVector(cur.dir, 160); sky.position.copy(cam.position); world.cull(cam.position, cur.far); cars.refresh(cam.position, st.time === 1 ? 170 : 150);
 }
 function camera(dt) {
   const c = cars.active, y = world.height(player.x, player.z); let d, yaw = st.yaw, pitch = st.pitch;
-  if (st.mode === 'create') { const a = st.yaw + .22, wide = innerWidth > 760, r = wide ? 2.7 : 4; eye.set(player.x + Math.sin(a) * r, y + 1.45, player.z + Math.cos(a) * r); cam.position.copy(eye); const o = wide ? .55 : 0; cam.lookAt(player.x - Math.cos(a) * -o, y + (wide ? 1.05 : .5), player.z - Math.sin(a) * o); return; }
   if (c) { const t = TYPES[c.type]; want.set(c.x, y + t.roof + .15, c.z); d = t.L * 1.05 + st.dist * .55 + Math.abs(c.v) * .06; } else { want.set(player.x - Math.cos(yaw) * .38, y + 1.62, player.z + Math.sin(yaw) * .38); d = st.dist; }
   if (st.first) { st.camAt.copy(want); st.d = d; st.first = false; } st.camAt.x = c ? want.x : damp(st.camAt.x, want.x, 18, dt); st.camAt.z = c ? want.z : damp(st.camAt.z, want.z, 18, dt); st.camAt.y = damp(st.camAt.y, want.y, 10, dt);
   let free, dx, dy, dz; const reach = pitch => { const cp = Math.cos(pitch); dx = -Math.sin(yaw) * cp; dy = Math.sin(pitch); dz = -Math.cos(yaw) * cp; free = d; const obs = new Set([...world.nearby(st.camAt.x, st.camAt.z), ...world.nearby(st.camAt.x + dx * d, st.camAt.z + dz * d)]);
@@ -97,5 +90,5 @@ let frame = 0, slow = 0; function render() { renderer.info.reset(); renderer.sha
 let last = 0; function loop(t) { requestAnimationFrame(loop); let dt = Math.min(.1, (t - last) / 1000 || 0); last = t; if (dt > .034) { const n = Math.ceil(dt / .025); for (let i = 0; i < n; i++) step(dt / n); } else step(dt); render(); slow = Math.min(5, slow + (dt > .036 ? dt : slow > 0 ? -dt : 0)); if (slow > 4 && painter.q > .45 && document.hasFocus()) { painter.q = Math.max(.45, painter.q * .7); slow = 0; size(); } }
 try {
   const [data, tex] = await Promise.all([fetch('data/world.json').then(r => { if (!r.ok) throw Error('map ' + r.status); return r.json(); }), new THREE.TextureLoader().loadAsync('assets/ground.jpg')]);
-  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; world = new World(data, tex, scene); cars = new Cars(world, scene); player = new Player(scene); player.dress(st.look); drawMapImage(); goHome(); size(); create(); requestAnimationFrame(loop); window.game = { st, world, cars, player, cam, step, render, renderer, useCar, goHome, painter };
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; world = new World(data, tex, scene); cars = new Cars(world, scene); player = new Player(scene); player.dress(); drawMapImage(); goHome(); size(); st.mode = 'play'; document.body.className = 'play'; toast('Andorick Acres'); requestAnimationFrame(loop); window.game = { st, world, cars, player, cam, step, render, renderer, useCar, goHome, painter };
 } catch (e) { console.error(e); $('load').textContent = 'The town failed to load. Refresh to try again.'; }
