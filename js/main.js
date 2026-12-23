@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { World } from './world.js';
 import { Painter } from './post.js';
 import { Cars, TYPES } from './cars.js';
+import { Traffic } from './traffic.js';
 import { Player } from './player.js';
 import { clamp, lerp, damp, wrap } from './util.js';
 const $ = id => document.getElementById(id), store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
@@ -29,14 +30,14 @@ const sky = new THREE.Mesh(new THREE.SphereGeometry(800, 32, 16), new THREE.Shad
   gl_FragColor=vec4(mix(fogc,c,smoothstep(-.01,.16,v.y)),1.);}` })); sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 
 const st = { mode: 'load', time: store.get('aa-time') ?? 0, yaw: 0, pitch: .16, dist: 4.6, idle: 9, map: true, keys: {}, camAt: new THREE.Vector3(), first: true }; if (!TIMES[st.time]) st.time = 0;
-let world, cars, player, mapImg;
+let world, cars, traffic, player, mapImg;
 const cur = {}; for (const k in TIMES[0]) cur[k] = TIMES[st.time][k]?.clone ? TIMES[st.time][k].clone() : TIMES[st.time][k];
 function light(dt) {
   const t = TIMES[st.time], k = 1 - Math.exp(-dt * 1.6); for (const n in t) { if (n === 'name') continue; if (n === 'dir') cur.dir.lerp(t.dir, k).normalize(); else if (t[n].isColor) cur[n].lerp(t[n], k); else cur[n] = lerp(cur[n], t[n], k); }
   hemi.color.copy(cur.sky); hemi.groundColor.copy(cur.ground); hemi.intensity = cur.hi; sun.color.copy(cur.sun); sun.intensity = cur.si; scene.fog.color.copy(cur.fog); scene.fog.near = cur.near; scene.fog.far = cur.far; cam.far = 900;
   const u = sky.material.uniforms; u.top.value.copy(cur.top); u.hor.value.copy(cur.hor); u.fogc.value.copy(cur.fog); u.sunc.value.copy(cur.sun); u.dir.value.copy(cur.dir); u.time.value += dt;
   const g = painter.grade.uniforms; g.shadow.value.copy(cur.shadow).convertLinearToSRGB(); g.light.value.copy(cur.light).convertLinearToSRGB().multiplyScalar(.68); g.exposure.value = cur.exp;
-  world.litMat.color.set('#ffb35c').multiplyScalar(.35 + cur.lamps * 1.15); cars.activeHead.color.set('#fff0c4').multiplyScalar(.7 + cur.lamps); cars.lamp.intensity = cars.active ? cur.lamps * cur.lamps * 170 : 0;
+  world.litMat.color.set('#ffb35c').multiplyScalar(.35 + cur.lamps * 1.15); cars.activeHead.color.set('#fff0c4').multiplyScalar(.7 + cur.lamps); cars.night = cur.lamps; cars.lamp.intensity = cars.active ? cur.lamps * cur.lamps * 170 : 0;
 }
 
 // ---- input -------------------------------------------------------------
@@ -67,6 +68,7 @@ function step(dt) {
     if (mv) { const a = st.yaw + Math.atan2(s, f); player.yaw += wrap(a - player.yaw) * (1 - Math.exp(-11 * dt)); }
     const q = world.resolve(player.x + Math.sin(player.yaw) * player.v * dt, player.z + Math.cos(player.yaw) * player.v * dt, .34, cars.around(player.x, player.z)); player.x = q.x; player.z = q.z; edge = q.edge; player.pose(dt, world.height(q.x, q.z));
   }
+  if (play) traffic.step(dt, player);
   if (edge && !st.edge) toast('The fog is too thick to go on.'); st.edge = edge;
   const near = play && !cars.active && cars.nearest(player.x, player.z); $('hint').textContent = near ? `E  Drive the ${cars.name(near)}` : cars.active && Math.abs(cars.active.v) < 1 ? 'E  Get out' : !st.looked ? 'Click to look around' : ''; $('dash').hidden = !cars.active; camera(dt); light(dt);
   const y = world.height(player.x, player.z); sun.target.position.set(Math.round(cam.position.x / 4) * 4, y, Math.round(cam.position.z / 4) * 4); sun.position.copy(sun.target.position).addScaledVector(cur.dir, 160); sky.position.copy(cam.position); world.cull(cam.position, cur.far); cars.refresh(cam.position, st.time === 1 ? 170 : 150);
@@ -90,5 +92,5 @@ let frame = 0, slow = 0; function render() { renderer.info.reset(); renderer.sha
 let last = 0; function loop(t) { requestAnimationFrame(loop); let dt = Math.min(.1, (t - last) / 1000 || 0); last = t; if (dt > .034) { const n = Math.ceil(dt / .025); for (let i = 0; i < n; i++) step(dt / n); } else step(dt); render(); slow = Math.min(5, slow + (dt > .036 ? dt : slow > 0 ? -dt : 0)); if (slow > 4 && painter.q > .45 && document.hasFocus()) { painter.q = Math.max(.45, painter.q * .7); slow = 0; size(); } }
 try {
   const [data, ground, paving, color] = await Promise.all([fetch('data/world.json').then(r => { if (!r.ok) throw Error('map ' + r.status); return r.json(); }), ...['ground.jpg', 'paving.png', 'paving-color.jpg'].map(f => new THREE.TextureLoader().loadAsync('assets/' + f))]);
-  ground.colorSpace = color.colorSpace = THREE.SRGBColorSpace; ground.anisotropy = paving.anisotropy = 8; world = new World(data, { ground, paving, color }, scene); cars = new Cars(world, scene); player = new Player(scene); player.dress(); drawMapImage(paving.image); goHome(); size(); st.mode = 'play'; document.body.className = 'play'; toast('Andorick Acres'); requestAnimationFrame(loop); window.game = { st, world, cars, player, cam, step, render, renderer, useCar, goHome, painter };
+  ground.colorSpace = color.colorSpace = THREE.SRGBColorSpace; ground.anisotropy = paving.anisotropy = 8; world = new World(data, { ground, paving, color }, scene); cars = new Cars(world, scene); traffic = new Traffic(world, cars); player = new Player(scene); player.dress(); drawMapImage(paving.image); goHome(); size(); st.mode = 'play'; document.body.className = 'play'; toast('Andorick Acres'); requestAnimationFrame(loop); window.game = { st, world, cars, traffic, player, cam, step, render, renderer, useCar, goHome, painter };
 } catch (e) { console.error(e); $('load').textContent = 'The town failed to load. Refresh to try again.'; }

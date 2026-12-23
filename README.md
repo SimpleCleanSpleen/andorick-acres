@@ -2,8 +2,9 @@
 
 A small, painterly neighborhood to wander and drive around in the browser. Step off the porch, and take any parked car for a drive.
 
-- 600+ buildings with measured roof shapes and heights, trees where trees really stand, real hills
+- 1,500 buildings with measured roof shapes and heights, trees where trees really stand, real hills
 - Surveyed streets, sidewalks, driveways, fences, decks, pools, street lights and signs
+- Traffic that keeps right, stops at stop signs and goes around you
 - 5 kinds of car (sedan, SUV, pickup, minivan, hatchback) in 20 colors each
 - Dusk, night, morning fog and afternoon
 - An oil-paint filter applied to every frame

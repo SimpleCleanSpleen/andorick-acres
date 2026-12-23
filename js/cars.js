@@ -48,38 +48,41 @@ export class Cars {
     const h = world.home, spots = world.d.cars.slice().sort((a, b) => Math.hypot(a[0] - h.x, a[1] - h.z) - Math.hypot(b[0] - h.x, b[1] - h.z));
     for (const [x, z, a] of spots) {
       if (this.list.some(c => Math.hypot(c.x - x, c.z - z) < 5)) continue;
-      if (!combos.length) deal(); const n = combos.pop(), type = n % 5, t = TYPES[type];
+      if (!combos.length) deal(); const own = !this.list.length, n = combos.pop(), type = own ? 1 : n % 5, t = TYPES[type];
       const rad = t.W / 2, ax = Math.sin(a) * t.L * .33, az = Math.cos(a) * t.L * .33; if ([-1, 0, 1].some(k => world.resolve(x + ax * k, z + az * k, rad).hit)) { combos.push(n); continue; }
-      this.list.push({ type, color: n / 5 | 0, x, z, yaw: a + (R() < .7 ? Math.PI : 0), v: 0 });
+      if (own) combos.push(n); this.list.push({ type, color: own ? 0 : n / 5 | 0, x, z, yaw: a + (R() < .7 ? Math.PI : 0), v: 0, ...(own ? { paint: new THREE.Color('#ffffff'), label: 'white station wagon' } : {}) }); // the wagon at home
     }
     this.trimMat = toon({ vertexColors: true }); this.headMat = new THREE.MeshBasicMaterial({ color: '#cfc9b4', side: 2 }); this.tailMat = new THREE.MeshBasicMaterial({ color: '#7a1f1a', side: 2 }); this.paintMat = toon();
     this.activeHead = this.headMat.clone(); this.activeTail = this.tailMat.clone();
     // Leave out any car that couldn't pull straight out either way.
     const clear = (c, d) => { const t = TYPES[c.type], o = this.around(c.x, c.z, c); for (let k = .5; k <= 5; k += .5) { const f = d * (t.L / 2 - t.W / 2 + k); if (world.resolve(c.x + Math.sin(c.yaw) * f, c.z + Math.cos(c.yaw) * f, t.W / 2, o).hit) return false; } return true; };
     for (const c of [...this.list]) if (!clear(c, 1) && !clear(c, -1)) this.list.splice(this.list.indexOf(c), 1);
-    this.inst = this.models.map((m, i) => { const n = this.list.filter(c => c.type === i).length; return [[m.paint, this.paintMat], [m.parkedTrim, this.trimMat], [m.head, this.headMat], [m.tail, this.tailMat]].map(([g, mat], k) => { const o = new THREE.InstancedMesh(g, mat, n); o.castShadow = k < 2; o.receiveShadow = k < 2; o.frustumCulled = false; scene.add(o); return o; }); });
-    this.paints = COLORS.map(c => new THREE.Color(c[1])); for (const c of this.list) { this.inst[c.type][0].setColorAt(0, this.paints[0]); this.place(c); }
+    for (let i = 0; i < 10; i++) this.list.push({ type: i % 5, color: R() * 20 | 0, x: 1e5, z: 1e5 + i * 50, yaw: 0, v: 0, pool: true, hidden: true }); // driven by Traffic
+    this.night = 0; this.headMat.color.set('#fff'); this.tailMat.color.set('#fff'); this.glow = { off: new THREE.Color('#cfc9b4'), on: new THREE.Color(), tail: new THREE.Color('#7a1f1a'), brake: new THREE.Color('#ff4a30') };
+    this.inst = this.models.map((m, i) => { const n = this.list.filter(c => c.type === i).length; return [[m.paint, this.paintMat], [m.parkedTrim, this.trimMat], [m.head, this.headMat], [m.tail, this.tailMat]].map(([g, mat], k) => { const o = new THREE.InstancedMesh(g, mat, n); o.castShadow = k < 2; o.receiveShadow = k < 2; o.frustumCulled = false; o.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(o); return o; }); });
+    this.paints = COLORS.map(c => new THREE.Color(c[1])); for (const c of this.list) { for (const k of [0, 2, 3]) this.inst[c.type][k].setColorAt(0, this.paints[0]); this.place(c, c.hidden); }
     this.lamp = new THREE.SpotLight('#ffdf9e', 0, 60, .5, .7, 1.1); this.lamp.position.set(0, 1, 1.6); this.lamp.target.position.set(0, -.2, 14); scene.add(this.lamp, this.lamp.target); // stays in the scene so shaders never recompile
   }
-  name(c) { return COLORS[c.color][0] + ' ' + TYPES[c.type].name.replace(/^(?!SUV)./, x => x.toLowerCase()); }
+  name(c) { return c.label || COLORS[c.color][0] + ' ' + TYPES[c.type].name.replace(/^(?!SUV)./, x => x.toLowerCase()); }
   pose(c, o) { // sit the car on the ground under its four wheels
     const t = TYPES[c.type], s = Math.sin(c.yaw), k = Math.cos(c.yaw), H = (f, r) => this.w.height(c.x + s * f + k * r, c.z + k * f - s * r), a = t.wb / 2, b = t.W / 2, f = (H(a, b) + H(a, -b)) / 2, r = (H(-a, b) + H(-a, -b)) / 2, l = (H(a, b) + H(-a, b)) / 2, q = (H(a, -b) + H(-a, -b)) / 2;
     o.position.set(c.x, (f + r) / 2 + .01, c.z); o.rotation.set(-Math.atan2(f - r, t.wb) + (c.pitch || 0), c.yaw, Math.atan2(l - q, t.W) + (c.roll || 0), 'YXZ');
   }
+  move(c) { const o = Cars.tmp; this.pose(c, o); o.updateMatrix(); c.m.copy(o.matrix); this.dirty = true; }
   place(c, hide) { const o = Cars.tmp; this.pose(c, o); o.updateMatrix(); c.m = o.matrix.clone(); c.hidden = !!hide; this.dirty = true; }
   // Only parked cars near the camera are handed to the GPU.
   refresh(p, far) {
     if (!this.dirty && this.seen && Math.hypot(p.x - this.seen.x, p.z - this.seen.z) < 8 && this.seen.far === far) return;
-    this.dirty = false; this.seen = { x: p.x, z: p.z, far }; const n = [0, 0, 0, 0, 0];
-    for (const c of this.list) { if (c.hidden || Math.hypot(c.x - p.x, c.z - p.z) > far) continue; const i = n[c.type]++, set = this.inst[c.type]; for (const m of set) m.setMatrixAt(i, c.m); set[0].setColorAt(i, this.paints[c.color]); }
-    this.inst.forEach((set, t) => { set[0].instanceColor.needsUpdate = true; for (const m of set) { m.count = n[t]; m.instanceMatrix.needsUpdate = true; } });
+    this.dirty = false; this.seen = { x: p.x, z: p.z, far }; const n = [0, 0, 0, 0, 0], g = this.glow; g.on.set('#fff0c4').multiplyScalar(.7 + this.night);
+    for (const c of this.list) { if (c.hidden || Math.hypot(c.x - p.x, c.z - p.z) > far) continue; const i = n[c.type]++, set = this.inst[c.type]; for (const m of set) m.setMatrixAt(i, c.m); set[0].setColorAt(i, c.paint || this.paints[c.color]); set[2].setColorAt(i, c.ai ? g.on : g.off); set[3].setColorAt(i, c.ai?.brake ? g.brake : g.tail); }
+    this.inst.forEach((set, t) => { for (const k of [0, 2, 3]) set[k].instanceColor.needsUpdate = true; for (const m of set) { m.count = n[t]; m.instanceMatrix.needsUpdate = true; } });
   }
   obstacle(c) { const t = TYPES[c.type]; return { x: c.x, z: c.z, yaw: c.yaw, hx: t.W / 2, hz: t.L / 2, h: this.w.height(c.x, c.z) + 1.4 }; }
   around(x, z, not) { return this.list.filter(c => c !== not && Math.abs(c.x - x) < 9 && Math.abs(c.z - z) < 9).map(c => this.obstacle(c)); }
-  nearest(x, z, max = 1.7) { let best = null, bd = max; for (const c of this.list) { if (Math.abs(c.x - x) > 6 || Math.abs(c.z - z) > 6) continue; const o = this.obstacle(c), s = Math.sin(c.yaw), k = Math.cos(c.yaw), dx = x - c.x, dz = z - c.z, d = Math.hypot(Math.max(0, Math.abs(dx * k - dz * s) - o.hx), Math.max(0, Math.abs(dx * s + dz * k) - o.hz)); if (d < bd) { bd = d; best = c; } } return best; }
+  nearest(x, z, max = 1.7) { let best = null, bd = max; for (const c of this.list) { if (Math.abs(c.x - x) > 6 || Math.abs(c.z - z) > 6 || c.ai?.v > 2) continue; const o = this.obstacle(c), s = Math.sin(c.yaw), k = Math.cos(c.yaw), dx = x - c.x, dz = z - c.z, d = Math.hypot(Math.max(0, Math.abs(dx * k - dz * s) - o.hx), Math.max(0, Math.abs(dx * s + dz * k) - o.hz)); if (d < bd) { bd = d; best = c; } } return best; }
   enter(c) {
-    this.active = c; c.steer = 0; c.spin = 0; this.place(c, true); const m = this.models[c.type], g = this.group = new THREE.Group(), add = (geo, mat, sh) => { const o = new THREE.Mesh(geo, mat); o.castShadow = o.receiveShadow = sh; g.add(o); return o; };
-    add(m.paint, toon({ color: COLORS[c.color][1] }), true); add(m.trim, this.trimMat, true); add(m.head, this.activeHead); add(m.tail, this.activeTail);
+    this.active = c; c.ai = null; c.steer = 0; c.spin = 0; this.place(c, true); const m = this.models[c.type], g = this.group = new THREE.Group(), add = (geo, mat, sh) => { const o = new THREE.Mesh(geo, mat); o.castShadow = o.receiveShadow = sh; g.add(o); return o; };
+    add(m.paint, toon({ color: c.paint || COLORS[c.color][1] }), true); add(m.trim, this.trimMat, true); add(m.head, this.activeHead); add(m.tail, this.activeTail);
     this.wheels = m.spots.map(s => { const o = add(m.wheel, this.trimMat, true); o.position.set(...s); o.rotation.order = 'YXZ'; return o; }); g.add(this.lamp, this.lamp.target); this.scene.add(g); this.pose(c, g);
   }
   leave() { const c = this.active; c.v = 0; c.pitch = c.roll = 0; this.group.children[0].material.dispose(); this.scene.add(this.lamp, this.lamp.target); this.scene.remove(this.group); this.place(c); this.active = null; return c; }
