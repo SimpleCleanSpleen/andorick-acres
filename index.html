@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Andorick Acres</title><meta name="description" content="A small painted neighborhood to wander and drive around.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2323454a'/><path d='M5 17 16 7l11 10v9H5z' fill='%23dba673'/><path d='M13 18h6v8h-6z' fill='%237d2f28'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body class="load">
+<canvas id="view"></canvas>
+<p id="load" role="status">Painting the neighborhood…</p>
+<section id="creator" aria-label="Create your character">
+  <h1>Andorick Acres</h1><p>Make yourself, then step off the porch.</p>
+  <div id="rows"></div><button id="go" type="button">Start walking</button>
+</section>
+<div id="hud">
+  <canvas id="map" width="190" height="190" aria-label="Map"></canvas>
+  <div id="dash" hidden><b id="speed">0</b> mph</div>
+  <p id="hint" role="status"></p>
+  <p id="keys"><b>WASD</b> move or drive · <b>Mouse</b> look · <b>Shift</b> run · <b>E</b> car · <b>Space</b> handbrake · <b>T</b> time of day · <b>H</b> home · <b>C</b> character · <b>M</b> map · <b>P</b> brushwork · <b>Q</b> quality</p>
+</div>
+<p id="toast" role="status"></p>
+<p id="credit">Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. Imagery and elevation: USGS.</p>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
