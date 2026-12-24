@@ -18,9 +18,9 @@ export function lampLit(s, amount = 1, own = true) {
     if(E.r>.012){vec2 gr=vec2(texture2D(lampMap,lu+vec2(e.x,0.)).r-texture2D(lampMap,lu-vec2(e.x,0.)).r,texture2D(lampMap,lu+vec2(0.,e.y)).r-texture2D(lampMap,lu-vec2(0.,e.y)).r)/E.r;vec3 to=normalize(vec3(gr.x,.32,gr.y));reflectedLight.indirectDiffuse+=E*E*night*${(amount * 1.15).toFixed(2)}*max(0.,dot(wn,to)*.8+.2)*diffuseColor.rgb;}}`);
 }
 
-export async function loadMaterials(renderer) {
-  const N = 1024, n = LAYERS.length, C = new Uint8Array(N * N * 4 * n), B = new Uint8Array(N * N * 4 * n), cv = document.createElement('canvas'); cv.width = cv.height = N; const g = cv.getContext('2d', { willReadFrequently: true });
-  const get = async f => { const r = await fetch('assets/tex/' + f); if (!r.ok) throw Error(f + ' ' + r.status); return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }); };
+export async function loadMaterials(renderer, small) {
+  const N = small ? 512 : 1024, n = LAYERS.length, C = new Uint8Array(N * N * 4 * n), B = new Uint8Array(N * N * 4 * n), cv = document.createElement('canvas'); cv.width = cv.height = N; const g = cv.getContext('2d', { willReadFrequently: true });
+  const get = async f => { const r = await fetch('assets/tex/' + (small ? 'small/' : '') + f); if (!r.ok) throw Error(f + ' ' + r.status); return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }); };
   const im = await Promise.all(LAYERS.flatMap(l => [get(l[0] + '.webp'), get(l[0] + '_n.jpg')]));
   im.forEach((b, i) => { g.drawImage(b, 0, 0, N, N); (i % 2 ? B : C).set(g.getImageData(0, 0, N, N).data, (i >> 1) * N * N * 4); b.close(); });
   const tex = (d, srgb) => { const t = new THREE.DataArrayTexture(d, N, N, n); t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); t.needsUpdate = true; t.onUpdate = () => { t.image.data = null; t.onUpdate = null; }; return t; };
@@ -41,12 +41,13 @@ vec3 bump(vec3 n,vec3 p,vec2 uv,vec3 t){vec3 a=dFdx(p),b=dFdy(p);vec2 s=dFdx(uv)
 `;
 // ---- the shared surface material
 export function pbr(o = {}) {
-  const { leafy, ...rest } = o, m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, side: THREE.DoubleSide, ...rest });
+  const { leafy, packed, glass, ...rest } = o, m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, side: THREE.DoubleSide, ...rest });
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, shared);
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float mt;attribute vec2 tuv;flat varying float vMt;varying vec2 vTuv;varying vec3 vWP;')
+    s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute ${packed ? 'vec4 cm' : 'float mt'};attribute vec2 tuv;flat varying float vMt;varying vec2 vTuv;varying vec3 vWP;`)
+      .replace('#include <color_vertex>', packed ? '#include <color_vertex>\n#ifdef USE_COLOR\nvColor=cm.rgb*cm.rgb;\n#endif' : '#include <color_vertex>')
       .replace('#include <project_vertex>', `#include <project_vertex>
-      vMt=mt;vTuv=tuv;{vec4 w=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nw=instanceMatrix*w;\n#endif\nvWP=(modelMatrix*w).xyz;}`);
+      vMt=${packed ? 'floor(cm.a*255.+.5)' : 'mt'};vTuv=tuv;{vec4 w=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nw=instanceMatrix*w;\n#endif\nvWP=(modelMatrix*w).xyz;}`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nflat varying float vMt;varying vec2 vTuv;varying vec3 vWP;' + matGLSL + noise)
       .replace('#include <color_fragment>', `#include <color_fragment>
       int L=int(vMt+.5);vec3 winLight=vec3(0.);float pane=0.;vec3 bumpT=vec3(0.,0.,1.);float rough=.5,metal=0.;
@@ -62,7 +63,7 @@ export function pbr(o = {}) {
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nif(L<15)normal=bump(normal,-vViewPosition,vTuv,bumpT);' + (o.glass ? 'normal=normalize(normal+(vec3(vn(vWP.xy*1.7+vWP.z),vn(vWP.zy*1.9+3.),vn(vWP.xz*1.5+7.))-.5)*.035);' : ''));
   };
   { const f = m.onBeforeCompile; m.onBeforeCompile = s => { f(s); lampLit(s, 1, false); }; }
-  m.customProgramCacheKey = () => 'pbr' + (o.glass ? 1 : 0); delete m.glass; return m;
+  m.customProgramCacheKey = () => 'pbr' + (o.glass ? 1 : 0) + (packed ? 'p' : ''); return m;
 }
 export const paintJob = o => { const m = new THREE.MeshPhysicalMaterial({ roughness: .42, metalness: .35, clearcoat: 1, clearcoatRoughness: .04, side: THREE.DoubleSide, ...o }); m.onBeforeCompile = s => lampLit(s); m.customProgramCacheKey = () => 'paintjob'; return m; };
 

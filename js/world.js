@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rng, clamp, Mesher, toon } from './util.js';
+import { rng, clamp, Slab, toon } from './util.js';
 import { mt, ID, shared, matGLSL, noise, lampLit } from './mat.js';
 import { shops, handmade } from './shops.js';
 import { home } from './home.js';
@@ -57,12 +57,12 @@ export class World {
     const W = this.rw = Math.ceil((this.x1 - this.x0) / 1.5), H = this.rh = Math.ceil((this.z1 - this.z0) / 1.5), cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, W, H); const px = g.getImageData(0, 0, W, H).data; this.roadMask = new Uint8Array(W * H); for (let i = 0; i < W * H; i++) this.roadMask[i] = px[i * 4] > 110 ? 1 : px[i * 4 + 1] > 110 ? 2 : 0;
     { const w = this.pw = Math.min(3072, img.width), h = this.ph = Math.min(3072, img.height); cv.width = w; cv.height = h; g.drawImage(img, 0, 0, w, h); this.pm = new Uint8Array(w * h); for (let y = 0; y < h; y += 256) { const n = Math.min(256, h - y), d = g.getImageData(0, y, w, n).data; for (let i = 0; i < w * n; i++) this.pm[y * w + i] = Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); } }
-    const lines = new Mesher();
+    const lines = new Slab();
     const mid = this.d.lanes.filter(l => 'pst'.includes(l[2]) && !l[3]).map(l => l[5].reduce((a, v, i) => (i % 2 ? a.at(-1).push(v) : a.push([v]), a), []));
     for (const p of mid) { const r = { p }; // centre lines, only where there is surveyed road underneath
       for (let i = 0; i < r.p.length - 1; i++) { const [a, b] = r.p[i], [c, d] = r.p[i + 1], L = Math.hypot(c - a, d - b), n = Math.max(1, Math.ceil(L / 2)), nx = -(d - b) / L, nz = (c - a) / L; for (let k = 0; k < n; k++) { const P = t => [a + (c - a) * t / n, b + (d - b) * t / n], [p, q] = [P(k), P(k + 1)]; if (this.surface(...p) !== 1 || this.surface(...q) !== 1) continue;
         for (const o of [-.2, .2]) { const v = (e, w) => { const x = e[0] + nx * (o + w), z = e[1] + nz * (o + w); return [x, this.height(x, z) + .03, z]; }; lines.quad(v(p, -.06), v(p, .06), v(q, .06), v(q, -.06), mt('asphalt', '#b98d2c')); } } } }
-    const m = new THREE.Mesh(lines.geometry(), toon({ vertexColors: true, roughness: 1.3, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 })), N = m.geometry.attributes.normal; for (let i = 0; i < N.count; i++) N.setXYZ(i, 0, 1, 0); m.receiveShadow = true; this.scene.add(m);
+    const m = new THREE.Mesh(lines.geometry(), toon({ packed: true, vertexColors: true, roughness: 1.3, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 })), N = m.geometry.attributes.normal; for (let i = 0; i < N.count; i++) N.setXYZ(i, 0, 1, 0); m.receiveShadow = true; this.scene.add(m);
   }
   // Paving under a point, from the full-size survey picture: 0 none to 255.
   paved(x, z) { const i = clamp((x - this.x0) / (this.x1 - this.x0) * this.pw | 0, 0, this.pw - 1), j = clamp((z - this.z0) / (this.z1 - this.z0) * this.ph | 0, 0, this.ph - 1); return this.pm[j * this.pw + i]; }
@@ -100,9 +100,9 @@ export class World {
   // Things a car can flatten remember which triangles they are, so they can vanish from the big shared mesh.
   smash(o) {
     if (o.gone) return; o.gone = true; this.fallen.push(o);
-    for (const [k, a, b] of o.tris) { const at = this.propMesh[k].geometry.attributes.position; o.was ||= []; o.was.push([k, a, at.array.slice(a, b)]); at.array.fill(0, a, b); at.addUpdateRange(a, b - a); at.needsUpdate = true; }
+    for (const [k, a, b] of o.tris) { const at = this.propMesh[k].geometry.index; o.was ||= []; o.was.push([k, a, at.array.slice(a, b)]); at.array.fill(0, a, b); at.addUpdateRange(a, b - a); at.needsUpdate = true; }
   }
-  unsmash() { for (const o of this.fallen) { o.gone = false; for (const [k, a, v] of o.was) { const at = this.propMesh[k].geometry.attributes.position; at.array.set(v, a); at.addUpdateRange(a, v.length); at.needsUpdate = true; } o.was = null; } this.fallen = []; }
+  unsmash() { for (const o of this.fallen) { o.gone = false; for (const [k, a, v] of o.was) { const at = this.propMesh[k].geometry.index; at.array.set(v, a); at.addUpdateRange(a, v.length); at.needsUpdate = true; } o.was = null; } this.fallen = []; }
 
   // ---- buildings -------------------------------------------------------
   buildings() {
@@ -110,12 +110,12 @@ export class World {
     this.d.buildings.forEach((b, n) => {
       if (handmade(b)) return;
       const key = Math.floor(b.r[0][0] / 160) + ',' + Math.floor(b.r[0][1] / 160);
-      if (!chunks.has(key)) chunks.set(key, { solid: new Mesher(), dark: new Mesher(ID.glass), lit: new Mesher(ID.glass) });
+      if (!chunks.has(key)) chunks.set(key, { solid: new Slab(), dark: new Slab(ID.glass), lit: new Slab(ID.glass) });
       this.building(b, rng(n * 977 + 13), chunks.get(key));
     });
-    const solid = this.solidMat = toon({ vertexColors: true }), dark = this.glassMat = toon({ vertexColors: true, glass: true, envMapIntensity: 1.5 });
-    this.litMat = toon({ color: '#5a6468', glass: true, emissive: '#ffb45e', emissiveIntensity: 0, envMapIntensity: 1.5 });
-    for (const c of chunks.values()) for (const [M, mat, sh] of [[c.solid, solid, true], [c.dark, dark, false], [c.lit, this.litMat, false]]) { if (!M.p.length) continue; const m = new THREE.Mesh(M.geometry(), mat); m.castShadow = sh; m.receiveShadow = true; this.scene.add(m); }
+    const solid = this.solidMat = toon({ packed: true, vertexColors: true }), dark = this.glassMat = toon({ packed: true, vertexColors: true, glass: true, envMapIntensity: 1.5 });
+    this.litMat = toon({ packed: true, color: '#5a6468', glass: true, emissive: '#ffb45e', emissiveIntensity: 0, envMapIntensity: 1.5 });
+    for (const c of chunks.values()) for (const [M, mat, sh] of [[c.solid, solid, true], [c.dark, dark, false], [c.lit, this.litMat, false]]) { if (!M.k) continue; const m = new THREE.Mesh(M.geometry(), mat); m.castShadow = sh; m.receiveShadow = true; this.scene.add(m); }
     shops(this);
   }
   // Footprint, roof shape, eave and ridge heights are measured; `b.s` is the recorded style and `b.y` the decade built.
@@ -192,9 +192,9 @@ export class World {
     const t = new THREE.CanvasTexture(cv); t.flipY = false; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; shared.lampMap.value = t; shared.lampArea.value.set(this.x0, this.z0, W, D);
   }
   props() { // lights, signs, fences, decks and pools, all at surveyed positions
-    const sets = [], by = new Map(), water = new Mesher(ID.glass); let M, lit, wire, set; const use = (x, z) => { const k = Math.floor(x / 130) + ',' + Math.floor(z / 130); if (!by.has(k)) { by.set(k, sets.length); sets.push([new Mesher(), new Mesher(ID.glass), new Mesher()]); } set = by.get(k); [M, lit, wire] = sets[set]; };
+    const sets = [], by = new Map(), water = new Slab(ID.glass); let M, lit, wire, set; const use = (x, z) => { const k = Math.floor(x / 130) + ',' + Math.floor(z / 130); if (!by.has(k)) { by.set(k, sets.length); sets.push([new Slab(), new Slab(ID.glass), new Slab()]); } set = by.get(k); [M, lit, wire] = sets[set]; };
     const at = (x, z, yaw) => { use(x, z); const y = this.height(x, z); M.at(x, y, z, yaw); lit.at(x, y, z, yaw); };
-    const mark = () => M ? [M.p.length, lit.p.length, wire.p.length] : [0, 0, 0], knock = (o, from, min, col) => { o.tris = [M, lit, wire].map((m, i) => [set * 3 + i, from[i], m.p.length]).filter(t => t[2] > t[1]); o.brk = min; o.col = col; this.addObstacle(o); };
+    const mark = () => M ? [M.k, lit.k, wire.k] : [0, 0, 0], knock = (o, from, min, col) => { o.tris = [M, lit, wire].map((m, i) => [set * 3 + i, from[i], m.k]).filter(t => t[2] > t[1]); o.brk = min; o.col = col; this.addObstacle(o); };
     for (const [x, z, yaw] of this.mail) { if (this.onRoad(x, z)) continue; at(x, z, yaw); const m0 = mark(); M.box(0, -.2, 0, .1, 1.2, .1, '#6b5a48'); M.box(0, 1, .05, .22, .24, .5, '#3c4346'); M.box(.13, 1.12, .1, .03, .2, .05, '#a5402f'); knock({ x, z, r: .1, h: -1e9 }, m0, 1.5, '#6b5a48'); }
     { const [x, z, yaw] = this.homeMail; at(x, z, yaw); const m0 = mark(); M.box(0, -.3, 0, .12, 1.95, .12, '#1f2325'); M.box(0, 1.65, 0, .17, .05, .17, '#1f2325'); M.box(0, 1.7, 0, .1, .1, .1, '#1f2325'); M.box(0, .95, .12, .1, .08, .62, '#1f2325'); M.box(0, 1.03, .16, .24, .26, .54, '#23282a'); M.box(0, 1.29, .16, .16, .04, .54, '#23282a'); M.box(.14, 1.15, .2, .03, .18, .05, '#a5402f'); M.box(0, .62, .07, .5, .2, .03, '#2b3032'); knock({ x, z, r: .1, h: -1e9 }, m0, 1.5, '#1f2325'); }
     for (const [x, z, yaw, pole] of this.d.lamps) { at(x, z, yaw); const m0 = mark(); if (pole) this.addObstacle({ x, z, r: .18, h: -1e9 }); this.glow.push(pole ? [...M.world(0, 2.25), 21, .95, '#ffc58a'] : [x, z, 13, .8, '#ffe0b0']);
@@ -210,12 +210,14 @@ export class World {
       else { M.box(0, 2.5, 0, .85, .2, .04, '#2c5a44'); M.box(0, 2.72, 0, .04, .2, .85, '#2c5a44'); } knock({ x, z, r: .06, h: -1e9 }, m0, 2, k === 'stop' ? '#a8261f' : '#7d827f'); }
     fences(this, { begin: (x, z) => { use(x, z); return { M, wire, from: mark() }; }, end: knock });
     const poly = (G, p, top, col, skirt, scol) => { const f = THREE.ShapeUtils.triangulateShape(p.map(v => new THREE.Vector2(...v)), []); G.at(0, 0, 0, 0); for (const t of f) G.tri(...t.map(i => [p[i][0], top, p[i][1]]), col); if (skirt) p.forEach((v, i) => { const w = p[(i + 1) % p.length]; M.at(0, 0, 0, 0); M.quad([v[0], top, v[1]], [w[0], top, w[1]], [w[0], top - skirt, w[1]], [v[0], top - skirt, v[1]], scol); }); };
-    for (const p of this.d.decks) use(...p[0]), poly(M, p, Math.max(...p.map(v => this.height(...v))) + .45, mt('boards', '#8d7458'), 1.1, mt('boards', '#6a5744'));
-    for (const p of this.d.pools) { use(...p[0]); const y = Math.max(...p.map(v => this.height(...v))) + .1, cx = p.reduce((a, v) => a + v[0], 0) / p.length, cz = p.reduce((a, v) => a + v[1], 0) / p.length, out = p.map(([x, z]) => { const l = Math.hypot(x - cx, z - cz) || 1; return [x + (x - cx) / l * .45, z + (z - cz) / l * .45]; }); poly(M, out, y, mt('concrete', '#c2baa7'), .8, mt('concrete', '#a39c8c')); poly(water, p, y + .03, '#2f8f9c'); this.addObstacle({ x: cx, z: cz, r: Math.min(...p.map(v => Math.hypot(v[0] - cx, v[1] - cz))) + .2, h: -1e9 }); }
+    const deckTop = p => Math.max(...p.map(v => this.height(...v))) + .45, inside = (x, z, p) => { let c = false; p.forEach(([a, b], i) => { const [d, e] = p[(i + 1) % p.length]; if (b > z !== e > z && x < (d - a) * (z - b) / (e - b) + a) c = !c; }); return c; };
+    for (const p of this.d.decks) use(...p[0]), poly(M, p, deckTop(p), mt('boards', '#8d7458'), 1.1, mt('boards', '#6a5744'));
+    for (const p of this.d.pools) { use(...p[0]); const cx = p.reduce((a, v) => a + v[0], 0) / p.length, cz = p.reduce((a, v) => a + v[1], 0) / p.length, deck = this.d.decks.find(q => inside(cx, cz, q)), y = deck ? deckTop(deck) + .04 : Math.max(...p.map(v => this.height(...v))) + .1, out = p.map(([x, z]) => { const l = Math.hypot(x - cx, z - cz) || 1; return [x + (x - cx) / l * .45, z + (z - cz) / l * .45]; }); poly(M, out, y, mt('concrete', '#c2baa7'), .8, mt('concrete', '#a39c8c')); poly(water, p, y + .03, '#2f8f9c'); this.addObstacle({ x: cx, z: cz, r: Math.min(...p.map(v => Math.hypot(v[0] - cx, v[1] - cz))) + .2, h: -1e9 }); }
     const add = (g, m, s) => { const o = new THREE.Mesh(g.geometry(), m); o.castShadow = o.receiveShadow = s; this.scene.add(o); return o; };
-    const net = toon({ vertexColors: true, transparent: true, depthWrite: false }), old = net.onBeforeCompile; net.onBeforeCompile = s => { old(s); s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `
+    const net = toon({ packed: true, vertexColors: true, transparent: true, depthWrite: false }), old = net.onBeforeCompile; net.onBeforeCompile = s => { old(s); s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `
       { vec2 g=vec2(vTuv.x+vTuv.y,vTuv.x-vTuv.y)/.0806,f=abs(fract(g)-.5),w=fwidth(g);float t=.034;vec2 k=1.-smoothstep(vec2(t)-w*.5,vec2(t)+w*.5,.5-f);k=mix(k,vec2(t*2.),smoothstep(.35,1.2,w));diffuseColor.a=max(k.x,k.y); }
       #include <opaque_fragment>`); }; net.customProgramCacheKey = () => 'net';
-    this.propMesh = sets.flatMap(([m, l, w]) => [add(m, this.solidMat, true), add(l, this.litMat, false), add(w, net, false)]); for (const m of this.propMesh) { m.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage); m.onBeforeShadow = (r, o, c, sc, g) => { if (sc.right > 100) g.setDrawRange(0, 0); }; m.onAfterShadow = (r, o, c, sc, g) => g.setDrawRange(0, Infinity); } // the wide shadow map skips fences and posts this.water = add(water, toon({ vertexColors: true, glass: true, roughness: 1, envMapIntensity: 1.3 }), false);
+    this.propMesh = sets.flatMap(([m, l, w]) => [add(m, this.solidMat, true), add(l, this.litMat, false), add(w, net, false)]); for (const m of this.propMesh) { m.geometry.index.setUsage(THREE.DynamicDrawUsage); m.onBeforeShadow = (r, o, c, sc, g) => { if (sc.right > 100) g.setDrawRange(0, 0); }; m.onAfterShadow = (r, o, c, sc, g) => g.setDrawRange(0, Infinity); } // the wide shadow map skips fences and posts
+    this.water = add(water, toon({ packed: true, vertexColors: true, glass: true, roughness: 1, envMapIntensity: 1.3 }), false);
   }
 }

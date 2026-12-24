@@ -1,11 +1,14 @@
 import * as THREE from 'three';
+import { lite } from './util.js';
 // Finishing passes: contact shading, bloom, sun rays, haze, film tone and colour, and (P key) the old brushwork.
 const vs = 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}', V = v => ({ value: v });
 const mat = (uniforms, fragmentShader, o = {}) => new THREE.ShaderMaterial({ vertexShader: vs, depthTest: false, depthWrite: false, uniforms, fragmentShader: 'varying vec2 vUv;' + fragmentShader, ...o });
-const LV = 5, LEAN = { type: THREE.HalfFloatType, format: THREE.RGBFormat, internalFormat: 'R11F_G11F_B10F' }; // half the memory traffic of a full half-float picture
+const LV = 5, SMALL = { type: THREE.HalfFloatType, format: THREE.RGBFormat, internalFormat: 'R11F_G11F_B10F' }; // half the memory traffic of a full half-float picture
+// Not every phone can draw into that format, so try it and step down to one that works.
+function format(r) { const gl = r.getContext(); for (const f of [SMALL, { type: THREE.HalfFloatType }]) { const t = new THREE.WebGLRenderTarget(8, 8, { ...f, samples: 4 }), u = new THREE.WebGLRenderTarget(8, 8, f); let ok = true; for (const x of [t, u]) { r.setRenderTarget(x); ok &&= gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; } r.setRenderTarget(null); t.dispose(); u.dispose(); if (ok) return f; } return {}; }
 export class Painter {
   constructor(renderer) {
-    this.r = renderer; this.q = 1; const H = { ...LEAN, depthBuffer: false };
+    this.r = renderer; this.q = 1; this.budget = lite ? .85e6 : 1.35e6; const LEAN = format(renderer), H = { ...LEAN, depthBuffer: false };
     this.a = new THREE.WebGLRenderTarget(4, 4, { ...LEAN, samples: 4, depthTexture: new THREE.DepthTexture(4, 4) }); this.b = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
     this.o1 = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false }); this.o2 = this.o1.clone(); this.ray = new THREE.WebGLRenderTarget(4, 4, H); this.mip = Array.from({ length: LV }, () => new THREE.WebGLRenderTarget(4, 4, H)); this.up = Array.from({ length: LV - 1 }, () => new THREE.WebGLRenderTarget(4, 4, H));
     this.scene = new THREE.Scene(); this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); const dep = V(this.a.depthTexture), near = V(.1), far = V(1000), proj = V(new THREE.Vector4()), res = V(new THREE.Vector2()); Object.assign(this, { near, far, proj, res });
@@ -44,7 +47,7 @@ export class Painter {
     this.tri = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.grade); this.tri.frustumCulled = false; this.scene.add(this.tri); this.sunDir = new THREE.Vector3(0, 1, 0); this.black = new THREE.DataTexture(new Uint8Array(4), 1, 1); this.black.needsUpdate = true;
   }
   resize(w, h) {
-    const k = Math.min(devicePixelRatio, 2, Math.sqrt(1.35e6 * this.q / (w * h))), W = Math.max(2, w * k | 0), H = Math.max(2, h * k | 0); this.W = W; this.H = H; this.r.setPixelRatio(1); this.r.setSize(W, H, false); this.a.setSize(W, H); this.b.setSize(W, H);
+    const k = Math.min(devicePixelRatio, 2, Math.sqrt(this.budget * this.q / (w * h))), W = Math.max(2, w * k | 0), H = Math.max(2, h * k | 0); this.W = W; this.H = H; this.r.setPixelRatio(1); this.r.setSize(W, H, false); this.a.setSize(W, H); this.b.setSize(W, H);
     const w2 = W >> 1, h2 = H >> 1; this.o1.setSize(w2, h2); this.o2.setSize(w2, h2); this.res.value.set(w2, h2); this.ray.setSize(W >> 2, H >> 2); this.mip.forEach((m, i) => m.setSize(Math.max(1, W >> i + 2), Math.max(1, H >> i + 2))); this.up.forEach((m, i) => m.setSize(Math.max(1, W >> i + 2), Math.max(1, H >> i + 2)));
     const s = H / 800; this.paint.uniforms.px.value.set(s / W, s / H); this.paint.uniforms.res.value.set(W / s, H / s);
   }

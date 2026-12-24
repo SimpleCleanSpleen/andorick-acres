@@ -6,6 +6,8 @@ export const damp = (a, b, k, dt) => lerp(a, b, 1 - Math.exp(-k * dt));
 export const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 
 export { pbr as toon } from './mat.js';
+// Phones and tablets get the same town with smaller textures and shorter detail distances.
+export const lite = new URLSearchParams(location.search).has('lite') || matchMedia('(pointer: coarse)').matches;
 
 // Collects flat-shaded, vertex-coloured polygons into a single mesh.
 export class Mesher {
@@ -32,6 +34,31 @@ export class Mesher {
   geometry(crease) { // crease: round off edges gentler than this many degrees
     const g = new THREE.BufferGeometry(), F = (n, a, k) => g.setAttribute(n, new THREE.Float32BufferAttribute(a, k)); F('position', this.p, 3); F('color', this.c, 3); F('tuv', this.t, 2); g.setAttribute('mt', new THREE.BufferAttribute(new Uint8Array(this.m), 1));
     if (crease) { g.userData.weld = weld(g, crease); smooth(g); } else g.computeVertexNormals(); return g;
+  }
+}
+// The same for scenery that never bends. Corners shared by the two halves of a flat panel are stored once, in small
+// numbers, which takes less than half the memory. Its materials need `packed: true`.
+export class Slab extends Mesher {
+  constructor(def = 0) { super(def); this.n = this.k = 0; this.room(256); }
+  room(n) { const more = (A, a, w) => { const b = new A(n * w); if (a) b.set(a); return b; }; this.P = more(Float32Array, this.P, 3); this.T = more(Float32Array, this.T, 2); this.K = more(Uint8Array, this.K, 4); this.N = more(Int8Array, this.N, 4); this.I = more(Uint32Array, this.I, 2); this.cap = n; }
+  v(a, col, u, v) {
+    if (this.n + 6 > this.cap || this.k + 6 > this.cap * 2) this.room(Math.ceil(this.cap * 1.6)); const [x, y, z, c, s] = this.o, n = this.n++, q = t => Math.round(Math.sqrt(clamp(t, 0, 1)) * 255);
+    this.P[n * 3] = x + a[0] * c + a[2] * s; this.P[n * 3 + 1] = y + a[1]; this.P[n * 3 + 2] = z - a[0] * s + a[2] * c; this.T[n * 2] = u; this.T[n * 2 + 1] = v; this.K[n * 4] = q(col.r); this.K[n * 4 + 1] = q(col.g); this.K[n * 4 + 2] = q(col.b); this.K[n * 4 + 3] = col.m ?? this.def;
+  }
+  face() { // turn the last three corners into a triangle
+    const n = this.n - 3, P = this.P, o = n * 3, a = P[o + 3] - P[o], b = P[o + 4] - P[o + 1], c = P[o + 5] - P[o + 2], d = P[o + 6] - P[o], e = P[o + 7] - P[o + 1], f = P[o + 8] - P[o + 2], x = b * f - c * e, y = c * d - a * f, z = a * e - b * d, l = 127 / (Math.hypot(x, y, z) || 1);
+    for (let i = n; i < n + 3; i++) { this.N[i * 4] = Math.round(x * l); this.N[i * 4 + 1] = Math.round(y * l); this.N[i * 4 + 2] = Math.round(z * l); this.I[this.k++] = i; }
+  }
+  join() { // a, b, c, a, c, d: drop the second a and c if the panel is flat
+    const n = this.n - 6, { P, T, K, N, I } = this, same = (i, j) => Math.abs(T[i * 2] - T[j * 2]) + Math.abs(T[i * 2 + 1] - T[j * 2 + 1]) < 2e-3 && Math.abs(N[i * 4] - N[j * 4]) + Math.abs(N[i * 4 + 1] - N[j * 4 + 1]) + Math.abs(N[i * 4 + 2] - N[j * 4 + 2]) < 3; if (!same(n, n + 3) || !same(n + 2, n + 4)) return;
+    for (const [A, w] of [[P, 3], [T, 2], [K, 4], [N, 4]]) for (let i = 0; i < w; i++) A[(n + 3) * w + i] = A[(n + 5) * w + i]; this.n = n + 4; I[this.k - 3] = n; I[this.k - 2] = n + 2; I[this.k - 1] = n + 3;
+  }
+  tri(a, b, c, col) { super.tri(a, b, c, col); this.face(); }
+  quad(a, b, c, d, col) { this.tri(a, b, c, col); this.tri(a, c, d, col); this.join(); }
+  window(a, b, c, d, R = Math.random) { const col = new THREE.Color(R(), R(), R()); col.m = 20; for (const t of [[[a, 0, 0], [b, 1, 0], [c, 1, 1]], [[a, 0, 0], [c, 1, 1], [d, 0, 1]]]) { for (const [p, u, v] of t) this.v(p, col, u, v); this.face(); } this.join(); }
+  geometry() {
+    const g = new THREE.BufferGeometry(), n = this.n, F = (name, A, w, norm) => { const at = new THREE.BufferAttribute(A.slice(0, n * w), w, norm); at.onUpload(function () { this.array = null; }); g.setAttribute(name, at); }; // the graphics card's copy is enough
+    F('position', this.P, 3); F('normal', this.N, 4, true); F('cm', this.K, 4, true); F('tuv', this.T, 2); g.setIndex(new THREE.BufferAttribute(n < 65536 ? new Uint16Array(this.I.subarray(0, this.k)) : this.I.slice(0, this.k), 1)); g.computeBoundingSphere(); this.P = this.T = this.K = this.N = this.I = null; return g;
   }
 }
 // Which corners share a rounded surface. Kept with the geometry so dented panels can be re-lit cheaply.

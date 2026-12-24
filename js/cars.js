@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rng, clamp, damp, toon } from './util.js';
+import { rng, clamp, damp, toon, lite } from './util.js';
 import { model } from './model.js';
 import { paintJob } from './mat.js';
 import { World } from './world.js';
@@ -53,7 +53,7 @@ export class Cars {
   refresh(p, far) {
     if (!this.dirty && this.seen && Math.hypot(p.x - this.seen.x, p.z - this.seen.z) < 8 && this.seen.far === far) return;
     this.dirty = false; this.seen = { x: p.x, z: p.z, far }; const n = TYPES.map(() => [0, 0]), g = this.glow; g.on.set('#fff0c4').multiplyScalar(1.1 + this.night * 4); g.lit.setRGB(.6 + this.night * 1.6, .03, .02);
-    for (const c of this.list) { const d = Math.hypot(c.x - p.x, c.z - p.z); if (c.body) { c.body.visible = d < far; continue; } if (c.hidden || d > far) continue; const lo = d > 42 ? 1 : 0, i = n[c.type][lo]++, set = (lo ? this.instLo : this.inst)[c.type]; for (const m of set) m.setMatrixAt(i, c.m); set[0].setColorAt(i, c.paint || this.paints[c.color]); set[2].setColorAt(i, c.ai ? g.on : g.off); set[3].setColorAt(i, c.ai ? c.ai.brake ? g.brake : g.lit : g.tail); }
+    for (const c of this.list) { const d = Math.hypot(c.x - p.x, c.z - p.z); if (c.body) { c.body.visible = d < far; continue; } if (c.hidden || d > far) continue; const lo = d > (lite ? 24 : 42) ? 1 : 0, i = n[c.type][lo]++, set = (lo ? this.instLo : this.inst)[c.type]; for (const m of set) m.setMatrixAt(i, c.m); set[0].setColorAt(i, c.paint || this.paints[c.color]); set[2].setColorAt(i, c.ai ? g.on : g.off); set[3].setColorAt(i, c.ai ? c.ai.brake ? g.brake : g.lit : g.tail); }
     [this.inst, this.instLo].forEach((L, lo) => L.forEach((set, t) => { for (const k of [0, 2, 3]) set[k].instanceColor.needsUpdate = true; for (const m of set) { m.count = n[t][lo]; m.instanceMatrix.needsUpdate = true; } }));
   }
   obstacle(c) { const t = TYPES[c.type]; return { car: c, x: c.x, z: c.z, yaw: c.yaw, hx: t.W / 2, hz: t.L / 2, h: this.w.height(c.x, c.z) + 1.4 }; }
@@ -74,7 +74,7 @@ export class Cars {
   drive(dt, gas, steer, brake) { const c = this.active, n = Math.max(1, Math.ceil((Math.abs(c.v) + Math.hypot(c.kx, c.kz)) * dt / .4)); let bump = 0; this.edge = false; for (let i = 0; i < n; i++) bump = Math.max(bump, this.hop(dt / n, gas, steer, brake)); return bump; }
   hop(dt, gas, steer, brake) {
     const c = this.active, t = TYPES[c.type], W = this.wreck, road = this.w.onRoad(c.x, c.z), hurt = c.hurt || 0, dead = hurt >= 100, pep = 1 - clamp((hurt - 30) / 70, 0, 1) * .55; let a = 0; if (dead) gas = 0;
-    if (gas > 0) a = c.v < -.3 ? 16 : t.acc * pep * (1 - .8 * clamp(c.v / (TOP * pep), 0, 1.25) ** 1.7); else if (gas < 0) a = c.v > .3 ? -16 : -4 * (1 - clamp(-c.v / 9, 0, 1));
+    if (gas > 0) a = gas * (c.v < -.3 ? 16 : t.acc * pep * (1 - .8 * clamp(c.v / (TOP * pep), 0, 1.25) ** 1.7)); else if (gas < 0) a = -gas * (c.v > .3 ? -16 : -4 * (1 - clamp(-c.v / 9, 0, 1)));
     const s = Math.sin(c.yaw), k = Math.cos(c.yaw), slope = this.w.height(c.x + s * 2, c.z + k * 2) - this.w.height(c.x - s * 2, c.z - k * 2); a -= slope * 1.2 * (Math.abs(c.v) > .4 || gas ? 1 : 0);
     c.v += a * dt; const drag = (gas ? 0 : dead ? 1.1 : .3) + (road ? 0 : .3 + Math.abs(c.v) * .012) + (brake ? 2.6 : 0); c.v *= Math.exp(-drag * dt); c.v = Math.min(c.v, TOP * pep); if (!gas && Math.abs(c.v) < .25) c.v = 0;
     c.steer = damp(c.steer, steer * .58 / (1 + Math.abs(c.v) * .055), 7, dt); const lim = Math.min(t.grip, (brake ? 21 : 15) / (Math.abs(c.v) || 1)); // tyres can only hold so much sideways pull

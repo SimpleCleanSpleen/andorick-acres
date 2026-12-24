@@ -27,7 +27,7 @@ A real neighborhood, rebuilt to walk and drive around in the browser. Step off t
 | H | Go home |
 | M / P / Q | Map / painted look / picture quality |
 
-It needs a keyboard and mouse.
+On a phone or tablet there are two invisible thumbsticks. Put your left thumb anywhere on the left half of the screen to walk or drive (push further to run), and your right thumb anywhere on the right half to look around. Buttons appear for getting in and out of cars and for the handbrake, and the menu in the corner has the rest.
 
 ## Run it locally
 

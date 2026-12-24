@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rng, Mesher, toon } from './util.js';
+import { rng, Slab, toon } from './util.js';
 import { mt, ID } from './mat.js';
 
 // The shops at the crossroads, modelled by hand from how they really look.
@@ -55,7 +55,7 @@ function lettering() {
 
 // ---- building kit -----------------------------------------------------------
 export function shops(world) {
-  const S = new Mesher(), L = new Mesher(ID.glass), D = new Mesher(ID.glass), W = new Mesher(), A = lettering(), sp = [], uv = [], R = rng(515); world.shrubs ||= [];
+  const S = new Slab(), L = new Slab(ID.glass), D = new Slab(ID.glass), W = new Slab(), A = lettering(), sp = [], uv = [], R = rng(515); world.shrubs ||= [];
   let o = null; const all = [S, L, D];
   const toW = (x, z) => [o.x + x * o.c + z * o.s, o.z - x * o.s + z * o.c];
   // Stand somewhere: everything after is relative to (x,z), facing `yaw`, at the highest ground under a w by d patch.
@@ -173,7 +173,7 @@ export function shops(world) {
   // ---- into the scene ------------------------------------------------------------------------------------
   const add = (M, mat, sh) => { const g = M.geometry(), m = new THREE.Mesh(g, mat); m.castShadow = m.receiveShadow = sh; world.scene.add(m); return m; };
   add(S, world.solidMat, true); add(D, world.glassMat, false); add(L, world.litMat, false);
-  const lm = add(W, toon({ vertexColors: true, roughness: 1.3, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }), false), N = lm.geometry.attributes.normal; lm.receiveShadow = true; for (let i = 0; i < N.count; i++) N.setXYZ(i, 0, 1, 0);
+  const lm = add(W, toon({ packed: true, vertexColors: true, roughness: 1.3, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }), false), N = lm.geometry.attributes.normal; lm.receiveShadow = true; for (let i = 0; i < N.count; i++) N.setXYZ(i, 0, 1, 0);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.computeVertexNormals();
   const t = new THREE.CanvasTexture(A.cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; world.signMat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: .45, map: t, emissiveMap: t, emissive: '#ffffff', emissiveIntensity: .25, alphaTest: .45 }); world.signMat.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor.a=.5; // tells the painter this is lettering'); }; world.scene.add(new THREE.Mesh(g, world.signMat));
 }

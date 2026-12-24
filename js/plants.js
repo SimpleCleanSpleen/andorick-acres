@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { rng, clamp } from './util.js';
+import { rng, clamp, lite } from './util.js';
 import { pbr, ID, shared, noise, lampLit } from './mat.js';
 // Trees, shrubs and grass. Nearby trees have real branches and leaf clusters, middle-distance ones fewer and
 // bigger clusters, and far ones are a picture of the full tree that turns to face you.
-const UP = new THREE.Vector3(0, 1, 0), V = (x, y, z) => new THREE.Vector3(x, y, z), D1 = 40, D2 = 120, SHADE = 285;
+const UP = new THREE.Vector3(0, 1, 0), V = (x, y, z) => new THREE.Vector3(x, y, z), D1 = lite ? 26 : 40, D2 = lite ? 80 : 120, SHADE = lite ? 170 : 285;
 const tileUV = t => { const x = t % 4 / 4, y = 1 - (Math.floor(t / 4) + 1) / 2, e = .002; return [x + e, y + e, x + .25 - e, y + .5 - e]; };
 
 class Leaves { // textured cards
@@ -99,7 +99,7 @@ export class Plants {
   }
   // Sort trees by distance whenever the camera has moved a little.
   update(p, force) {
-    this.grass(p); if (force || !this.seen || Math.hypot(p.x - this.seen.x, p.z - this.seen.z) > 12) { this.seen = p.clone(); for (const m of this.w.propMesh) { const b = m.geometry.boundingSphere || (m.geometry.computeBoundingSphere(), m.geometry.boundingSphere); m.visible = Math.hypot(b.center.x - p.x, b.center.z - p.z) < 240 + b.radius; } }
+    this.grass(p); if (force || !this.seen || Math.hypot(p.x - this.seen.x, p.z - this.seen.z) > 12) { this.seen = p.clone(); for (const m of this.w.propMesh) { const b = m.geometry.boundingSphere || (m.geometry.computeBoundingSphere(), m.geometry.boundingSphere); m.visible = Math.hypot(b.center.x - p.x, b.center.z - p.z) < (lite ? 150 : 240) + b.radius; } }
     if (!force && this.last && Math.hypot(p.x - this.last.x, p.z - this.last.z) < 5) return; this.last = this.eye.value.set(p.x, 0, p.z).clone(); const m = M4, cnt = KINDS.map(() => [0, 0]), wide = KINDS.map(() => []), put = (set, i, t) => { m.makeRotationY(t.a); const e = m.elements; for (let k = 0; k < 3; k++) { e[k] *= t.sx; e[8 + k] *= t.sx; e[4 + k] *= t.sy; } e[12] = t.x; e[13] = t.y; e[14] = t.z; set[0].instanceMatrix.array.set(e, i * 16); set[1].instanceMatrix.array.set(e, i * 16); set[0].instanceColor.array.set([t.c.r, t.c.g, t.c.b], i * 3); set[1].instanceColor.array.set(ONE, i * 3); };
     for (const t of this.T) { const dx = t.x - p.x, dz = t.z - p.z, d2 = dx * dx + dz * dz; if (d2 > SHADE * SHADE) continue; const s = this.sets[t.k], c = cnt[t.k]; if (d2 < D1 * D1 && c[0] < s.near[0].instanceMatrix.count) { put(s.near, c[0]++, t); wide[t.k].push(t); } else if (d2 < D2 * D2) { if (c[1] < s.mid[0].instanceMatrix.count) put(s.mid, c[1]++, t); } else wide[t.k].push(t); }
     this.sets.forEach((s, k) => { if (!s) return; for (const o of s.near) o.count = cnt[k][0]; let i = cnt[k][1]; for (const o of s.mid) o.count = i; for (const t of wide[k]) { if (i >= s.mid[0].instanceMatrix.count) break; put(s.mid, i++, t); } for (const o of s.mid) o.all = i; for (const o of [...s.near, ...s.mid]) { o.instanceMatrix.needsUpdate = true; o.instanceColor.needsUpdate = true; } });
@@ -112,7 +112,7 @@ export class Plants {
   }
   // Blades of grass around the camera, planted in 4 m squares that are reused as you move.
   lawn() {
-    const S = this.cell = 4, RAD = this.rad = 18, per = this.per = 560, n = Math.ceil(RAD * 2 / S) + 1; this.cols = n; const g = new THREE.InstancedBufferGeometry(), p = [], nn = [], R = rng(3);
+    const S = this.cell = 4, RAD = this.rad = lite ? 13 : 18, per = this.per = lite ? 340 : 560, n = Math.ceil(RAD * 2 / S) + 1; this.cols = n; const g = new THREE.InstancedBufferGeometry(), p = [], nn = [], R = rng(3);
     const ix = []; for (let b = 0; b < 5; b++) { const a = b * 2.4 + R(), d = Math.sqrt(R()) * .10, x = Math.cos(a) * d, z = Math.sin(a) * d, f = R() * 6.28, w = .0072 + R() * .003, h = .5 + R() * .6, l = .25 + R() * .55, c = Math.cos(f), s = Math.sin(f), o = b * 5; for (const [t, e] of [[0, -1], [0, 1], [.5, -1], [.5, 1], [1, 0]]) { p.push(x + c * e * w * (1 - t * t * .9) - s * l * t * t * .055, t * h, z + s * e * w * (1 - t * t * .9) + c * l * t * t * .055); nn.push(-s * .35, .9, c * .35); } ix.push(o, o + 1, o + 3, o, o + 3, o + 2, o + 2, o + 3, o + 4); }
     g.setIndex(ix);
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nn, 3)); const N = n * n * per; this.blades = new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('at', this.blades); g.instanceCount = N; this.slots = new Map(); this.eyeG = { value: V(0, 0, 0) };
